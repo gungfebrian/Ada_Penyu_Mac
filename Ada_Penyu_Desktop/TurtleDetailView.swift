@@ -135,6 +135,7 @@ struct BodyConditionTab: View {
     var onOpenSighting: ((String) -> Void)? = nil
 
     @State private var diagramFilter: DiagramFilter = .all
+    @State private var preferredSurface: TurtleBodySurface?
 
     enum DiagramFilter: Hashable, Identifiable {
         case all
@@ -165,10 +166,25 @@ struct BodyConditionTab: View {
         logs.filter(\.isBodyConditionRecord)
     }
 
+    private var hasBottomSpots: Bool {
+        bodyLogs.contains { $0.bodySpot?.surface == .bottom }
+    }
+
+    private var diagramSurface: Binding<TurtleBodySurface> {
+        Binding(
+            get: {
+                if !hasBottomSpots { return .top }
+                if let preferredSurface { return preferredSurface }
+                return bodyLogs.contains { $0.bodySpot?.surface != .bottom } ? .top : .bottom
+            },
+            set: { preferredSurface = $0 }
+        )
+    }
+
     /// Body part → its worst recorded condition. Used for the diagram tint.
     private var highlights: [TurtleBodyPart: TurtleCondition] {
         var result: [TurtleBodyPart: TurtleCondition] = [:]
-        for log in bodyLogs where matchesFilter(log) {
+        for log in bodyLogs where log.bodySpot == nil && matchesFilter(log) {
             guard let part = log.bodyPart else { continue }
             let condition = log.markingCondition ?? log.condition ?? .unknown
             if let existing = result[part], severity(existing) >= severity(condition) { continue }
@@ -199,17 +215,28 @@ struct BodyConditionTab: View {
         } else {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 16) {
-                    BodyConditionDiagramCard(filter: $diagramFilter, highlights: highlights, legend: legendConditions)
+                    diagramCard
                         .frame(width: 340)
                     BodyConditionHistoryCard(logs: historyLogs, onExport: onExport, onOpenSighting: onOpenSighting)
                         .frame(maxWidth: .infinity)
                 }
                 VStack(spacing: 16) {
-                    BodyConditionDiagramCard(filter: $diagramFilter, highlights: highlights, legend: legendConditions)
+                    diagramCard
                     BodyConditionHistoryCard(logs: historyLogs, onExport: onExport, onOpenSighting: onOpenSighting)
                 }
             }
         }
+    }
+
+    private var diagramCard: some View {
+        BodyConditionDiagramCard(
+            filter: $diagramFilter,
+            surface: diagramSurface,
+            hasBottomSpots: hasBottomSpots,
+            highlights: highlights,
+            spots: historyLogs.filter { $0.bodySpot != nil },
+            legend: legendConditions
+        )
     }
 
     private func matchesFilter(_ log: TurtleLogSummary) -> Bool {
@@ -233,7 +260,10 @@ struct BodyConditionTab: View {
 
 private struct BodyConditionDiagramCard: View {
     @Binding var filter: BodyConditionTab.DiagramFilter
+    @Binding var surface: TurtleBodySurface
+    let hasBottomSpots: Bool
     let highlights: [TurtleBodyPart: TurtleCondition]
+    let spots: [TurtleLogSummary]
     let legend: [TurtleCondition]
 
     var body: some View {
@@ -243,10 +273,16 @@ private struct BodyConditionDiagramCard: View {
                 .foregroundStyle(AdaColors.ink)
 
             DiagramFilterChips(filter: $filter)
-            Text("Colors summarize recorded markings; unassessed areas stay neutral.")
-                .font(.caption).foregroundStyle(AdaColors.tertiaryInk)
+            if hasBottomSpots {
+                Picker("Body surface", selection: $surface) {
+                    ForEach(TurtleBodySurface.allCases, id: \.self) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
 
-            TurtleBodyDiagram(highlights: highlights)
+            TurtleBodyDiagram(highlights: surface == .top ? highlights : [:], surface: surface, spots: spots)
                 .frame(maxWidth: .infinity, minHeight: 190)
 
             if !legend.isEmpty {
@@ -386,7 +422,7 @@ private struct BodyConditionEntry: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(log.bodyPart?.displayName ?? "Unknown")
+                Text(log.bodyRegionName ?? "Unknown")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(AdaColors.ink)
                 Text(log.status + (log.markingSeverity.map { " · " + $0.capitalized } ?? ""))

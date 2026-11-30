@@ -299,7 +299,7 @@ enum DemoDashboardPersona: String, CaseIterable, Identifiable, Codable, Hashable
     var displayName: String {
         switch self {
         case .worldSuperNetwork: "World Super Account"
-        case .demoResearcher: "Demo Owner"
+        case .demoResearcher: "Bali Coast Demo"
         case .superAsiaNetwork: "Asia Super Account"
         case .ecologistAmina: "Dr. Amina Saleh"
         case .rangerWayan: "Ranger Wayan"
@@ -310,7 +310,7 @@ enum DemoDashboardPersona: String, CaseIterable, Identifiable, Codable, Hashable
     var roleLabel: String {
         switch self {
         case .worldSuperNetwork: "Tier 1 · Global Ocean Network"
-        case .demoResearcher: "Tier 1 · Organization Owner"
+        case .demoResearcher: "Tier 1 · Bali Coastal H3 Network"
         case .superAsiaNetwork: "Tier 1 · SE Asia & India Network"
         case .ecologistAmina: "Tier 2 · Marine Scientist"
         case .rangerWayan: "Tier 3 · Field Patrol Ranger"

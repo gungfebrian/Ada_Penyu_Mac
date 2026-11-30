@@ -14,9 +14,6 @@ struct IndividualsView: View {
     var isLoading = false
     var onPage: (Int) -> Void = { _ in }
     var sort: Binding<IndividualSort> = .constant(.lastSeenDescending)
-    var savedTurtles: [Turtle] = []
-
-    @State private var showSavedOnly = false
 
     private var currentPage: Int { offset / max(1, pageSize.wrappedValue) }
     private var pageCount: Int { max(1, Int(ceil(Double(total) / Double(max(1, pageSize.wrappedValue))))) }
@@ -25,52 +22,22 @@ struct IndividualsView: View {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || selectedSpecies.wrappedValue != nil
             || selectedCondition != nil
-            || showSavedOnly
-    }
-
-    private var displayedTurtles: [Turtle] {
-        guard showSavedOnly else { return turtles }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pool = !savedTurtles.isEmpty
-            ? savedTurtles.filter { favoriteIDs.contains($0.id) }
-            : turtles.filter { favoriteIDs.contains($0.id) }
-        let filtered = pool.filter { turtle in
-            let matchesSearch = query.isEmpty
-                || turtle.displayName.localizedCaseInsensitiveContains(query)
-                || turtle.id.localizedCaseInsensitiveContains(query)
-                || (turtle.profileCode?.localizedCaseInsensitiveContains(query) ?? false)
-                || turtle.location.localizedCaseInsensitiveContains(query)
-            let matchesSpecies = selectedSpecies.wrappedValue == nil || selectedSpecies.wrappedValue == turtle.species
-            let matchesCondition = selectedCondition == nil || selectedCondition == turtle.condition
-            return matchesSearch && matchesSpecies && matchesCondition
-        }
-        switch sort.wrappedValue {
-        case .name:
-            return filtered.sorted {
-                $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
-            }
-        case .lastSeenDescending:
-            return filtered
-        }
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 TurtleCatalogFilterBar(
-                    searchPlaceholder: showSavedOnly ? "Search saved sea turtles" : "Search name, code, or Turtle ID",
+                    searchPlaceholder: "Search name, code, or Turtle ID",
                     searchText: $searchText,
                     selectedSpecies: selectedSpecies,
                     selectedCondition: $selectedCondition,
                     sort: sort,
-                    showSavedOnly: $showSavedOnly,
-                    savedCount: favoriteIDs.count,
                     hasActiveFilters: hasActiveFilters,
                     onClearFilters: {
                         searchText = ""
                         selectedSpecies.wrappedValue = nil
                         selectedCondition = nil
-                        showSavedOnly = false
                     }
                 )
 
@@ -80,27 +47,21 @@ struct IndividualsView: View {
 
                 VStack(spacing: 0) {
                     TurtleTableView(
-                        turtles: displayedTurtles,
+                        turtles: turtles,
                         favoriteIDs: favoriteIDs,
-                        emptyTitle: showSavedOnly
-                            ? (favoriteIDs.isEmpty ? "No saved sea turtles" : "No matching saved turtles")
-                            : "No sea turtles found",
-                        emptySymbol: showSavedOnly ? "bookmark" : "tortoise",
-                        emptyDescription: showSavedOnly && favoriteIDs.isEmpty
-                            ? "Bookmark a sea turtle to keep it in your saved list."
-                            : "Try another search term or clear an active filter.",
+                        emptyTitle: "No sea turtles found",
+                        emptySymbol: "tortoise",
+                        emptyDescription: "Try another search term or clear an active filter.",
                         onToggleFavorite: onToggleFavorite,
                         onSelect: onSelect
                     )
-                    if !showSavedOnly {
-                        Divider()
-                            .overlay(AdaColors.line)
-                            .padding(.horizontal, 20)
-                        pagination
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 14)
-                            .disabled(isLoading)
-                    }
+                    Divider()
+                        .overlay(AdaColors.line)
+                        .padding(.horizontal, 20)
+                    pagination
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 14)
+                        .disabled(isLoading)
                 }
                 .background(AdaColors.card, in: RoundedRectangle(cornerRadius: AdaLayout.cardRadius, style: .continuous))
                 .overlay(
@@ -116,10 +77,6 @@ struct IndividualsView: View {
     }
 
     private var countSummary: String {
-        if showSavedOnly {
-            let count = displayedTurtles.count
-            return "\(count.formatted()) \(count == 1 ? "saved individual" : "saved individuals")"
-        }
         if total == 0 { return "0 individuals" }
         if turtles.count < total {
             let start = offset + 1
@@ -245,6 +202,7 @@ struct FavoritesView: View {
     }
 
     var body: some View {
+        let displayed = filtered
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 TurtleCatalogFilterBar(
@@ -261,7 +219,7 @@ struct FavoritesView: View {
                     }
                 )
 
-                Text("\(filtered.count.formatted()) \(filtered.count == 1 ? "saved individual" : "saved individuals")")
+                Text("\(displayed.count.formatted()) \(displayed.count == 1 ? "saved individual" : "saved individuals")")
                     .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(AdaColors.secondaryInk)
 
@@ -297,7 +255,7 @@ struct FavoritesView: View {
                     )
                 } else {
                     TurtleTableView(
-                        turtles: filtered,
+                        turtles: displayed,
                         favoriteIDs: favoriteIDs,
                         emptyTitle: "No matching saved turtles",
                         emptySymbol: "bookmark",
@@ -326,8 +284,6 @@ private struct TurtleCatalogFilterBar: View {
     var selectedSpecies: Binding<TurtleSpecies?>
     @Binding var selectedCondition: TurtleCondition?
     var sort: Binding<IndividualSort>?
-    var showSavedOnly: Binding<Bool>? = nil
-    var savedCount: Int = 0
     let hasActiveFilters: Bool
     let onClearFilters: () -> Void
 
@@ -375,9 +331,6 @@ private struct TurtleCatalogFilterBar: View {
 
     private var filterPills: some View {
         HStack(spacing: 8) {
-            if let showSavedOnly {
-                savedTogglePill(isSelected: showSavedOnly)
-            }
             SpeciesPicker(selection: selectedSpecies)
             ConditionPicker(selection: $selectedCondition)
             if let sort {
@@ -423,41 +376,6 @@ private struct TurtleCatalogFilterBar: View {
         }
         .fixedSize()
     }
-
-    private func savedTogglePill(isSelected: Binding<Bool>) -> some View {
-        let active = isSelected.wrappedValue
-        return Button {
-            withAnimation(.easeOut(duration: 0.14)) {
-                isSelected.wrappedValue.toggle()
-            }
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: active ? "bookmark.fill" : "bookmark")
-                    .font(.system(size: 11, weight: active ? .semibold : .medium))
-                Text("Saved")
-                    .font(.system(size: 12, weight: active ? .semibold : .regular))
-                    .lineLimit(1)
-                if savedCount > 0 {
-                    Text(savedCount.formatted())
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(active ? .white.opacity(0.92) : AdaColors.navy)
-                        .padding(.horizontal, 6.5)
-                        .frame(height: 18)
-                        .background(active ? .white.opacity(0.2) : AdaColors.navy.opacity(0.09), in: Capsule())
-                }
-            }
-            .foregroundStyle(active ? .white : AdaColors.ink)
-            .padding(.horizontal, 13)
-            .frame(height: 36)
-            .background(active ? AdaColors.navy : AdaColors.card, in: Capsule())
-            .overlay(Capsule().stroke(active ? AdaColors.navy : AdaColors.line, lineWidth: 1))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel(savedCount > 0 ? "Saved, \(savedCount)" : "Saved")
-        .accessibilityAddTraits(active ? .isSelected : [])
-    }
 }
 
 private struct TurtleTableView: View {
@@ -473,63 +391,83 @@ private struct TurtleTableView: View {
     private static let rowHeight: CGFloat = 74
     private static let minWidth: CGFloat = 920
 
+    @State private var containerWidth: CGFloat = minWidth
+
     var body: some View {
-        GeometryReader { proxy in
-            ScrollView(.horizontal) {
-                VStack(spacing: 0) {
-                    HStack(spacing: 16) {
-                        Text("Individual")
-                            .frame(minWidth: 230, maxWidth: .infinity, alignment: .leading)
-                        Text("Species")
-                            .frame(width: 140, alignment: .leading)
-                        Text("Latest location")
-                            .frame(minWidth: 160, maxWidth: 210, alignment: .leading)
-                        Text("Last seen")
-                            .frame(width: 155, alignment: .leading)
-                        Text("Sightings")
-                            .frame(width: 72, alignment: .trailing)
-                        Text("Condition")
-                            .frame(width: 108, alignment: .leading)
-                        Color.clear
-                            .frame(width: 58, height: 1)
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(AdaColors.secondaryInk)
-                    .padding(.horizontal, 20)
-                    .frame(height: Self.headerHeight)
+        Group {
+            if containerWidth < Self.minWidth {
+                ScrollView(.horizontal) {
+                    tableContent
+                        .frame(width: Self.minWidth)
+                }
+                .scrollIndicators(.hidden)
+            } else {
+                tableContent
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { newWidth in
+            if newWidth > 0, abs(newWidth - containerWidth) > 0.5 {
+                containerWidth = newWidth
+            }
+        }
+    }
 
-                    Divider()
-                        .overlay(AdaColors.line)
+    private var tableContent: some View {
+        let lastID = turtles.last?.id
+        return VStack(spacing: 0) {
+            HStack(spacing: 16) {
+                Text("Individual")
+                    .frame(minWidth: 230, maxWidth: .infinity, alignment: .leading)
+                Text("Species")
+                    .frame(width: 140, alignment: .leading)
+                Text("Latest location")
+                    .frame(minWidth: 160, maxWidth: 210, alignment: .leading)
+                Text("Last seen")
+                    .frame(width: 155, alignment: .leading)
+                Text("Sightings")
+                    .frame(width: 72, alignment: .trailing)
+                Text("Condition")
+                    .frame(width: 108, alignment: .leading)
+                Color.clear
+                    .frame(width: 58, height: 1)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(AdaColors.secondaryInk)
+            .padding(.horizontal, 20)
+            .frame(height: Self.headerHeight)
 
-                    if turtles.isEmpty {
-                        ContentUnavailableView(
-                            emptyTitle,
-                            systemImage: emptySymbol,
-                            description: Text(emptyDescription)
+            Divider()
+                .overlay(AdaColors.line)
+
+            if turtles.isEmpty {
+                ContentUnavailableView(
+                    emptyTitle,
+                    systemImage: emptySymbol,
+                    description: Text(emptyDescription)
+                )
+                .frame(maxWidth: .infinity, minHeight: 220)
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(turtles) { turtle in
+                        TurtleTableRow(
+                            turtle: turtle,
+                            isFavorite: favoriteIDs.contains(turtle.id),
+                            rowHeight: Self.rowHeight,
+                            onToggleFavorite: { onToggleFavorite(turtle) },
+                            onSelect: { onSelect(turtle) }
                         )
-                        .frame(maxWidth: .infinity, minHeight: 220)
-                    } else {
-                        ForEach(turtles) { turtle in
-                            TurtleTableRow(
-                                turtle: turtle,
-                                isFavorite: favoriteIDs.contains(turtle.id),
-                                rowHeight: Self.rowHeight,
-                                onToggleFavorite: { onToggleFavorite(turtle) },
-                                onSelect: { onSelect(turtle) }
-                            )
-                            if turtle.id != turtles.last?.id {
-                                Divider()
-                                    .overlay(AdaColors.line.opacity(0.8))
-                                    .padding(.horizontal, 20)
-                            }
+                        if turtle.id != lastID {
+                            Divider()
+                                .overlay(AdaColors.line.opacity(0.8))
+                                .padding(.horizontal, 20)
                         }
                     }
                 }
-                .frame(width: max(proxy.size.width, Self.minWidth))
             }
-            .scrollIndicators(.hidden)
         }
-        .frame(height: turtles.isEmpty ? Self.headerHeight + 221 : Self.headerHeight + 1 + CGFloat(turtles.count) * (Self.rowHeight + 1))
     }
 }
 
@@ -709,16 +647,18 @@ struct SightingsListView: View {
                 if sightings.isEmpty {
                     ContentUnavailableView("No sightings in this range", systemImage: "binoculars", description: Text("Change the time window or species filter."))
                 } else {
-                    ForEach(sightings) { sighting in
-                        Button { onSelect(sighting) } label: {
-                            HStack(spacing: 20) {
-                                Text(sighting.displayName).font(.system(size: 14, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
-                                SpeciesLabel(species: sighting.species).font(.system(size: 12)).frame(width: 150, alignment: .leading)
-                                Text(sighting.date).font(.system(size: 12)).frame(width: 115, alignment: .leading)
-                                Text(sighting.location).font(.system(size: 12)).frame(width: 150, alignment: .leading)
-                                Image(systemName: "arrow.right")
-                            }.contentShape(Rectangle()).adaCard(padding: 22)
-                        }.buttonStyle(.plain)
+                    LazyVStack(spacing: 16) {
+                        ForEach(sightings) { sighting in
+                            Button { onSelect(sighting) } label: {
+                                HStack(spacing: 20) {
+                                    Text(sighting.displayName).font(.system(size: 14, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
+                                    SpeciesLabel(species: sighting.species).font(.system(size: 12)).frame(width: 150, alignment: .leading)
+                                    Text(sighting.date).font(.system(size: 12)).frame(width: 115, alignment: .leading)
+                                    Text(sighting.location).font(.system(size: 12)).frame(width: 150, alignment: .leading)
+                                    Image(systemName: "arrow.right")
+                                }.contentShape(Rectangle()).adaCard(padding: 22)
+                            }.buttonStyle(.plain)
+                        }
                     }
                 }
             }.padding(AdaLayout.pagePadding)

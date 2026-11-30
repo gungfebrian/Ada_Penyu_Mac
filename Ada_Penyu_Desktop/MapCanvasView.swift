@@ -13,6 +13,7 @@ struct MapPageView: View {
     @Binding var selectedPeriod: MapPeriod
     @Binding var selectedSpecies: TurtleSpecies?
     @Binding var selectedCondition: TurtleCondition?
+    var alwaysShowHexagons: Bool = false
     let onReload: () -> Void
     let onSelect: (Turtle) -> Void
     var focusTurtleID: String? = nil
@@ -26,12 +27,22 @@ struct MapPageView: View {
     @State private var consumedFocusID: String?
     @State private var hasFittedInitial = false
     @State private var cameraPosition: MapCameraPosition = .region(MapSightingLayout.defaultRegion)
-    @State private var visibleRegion = MapSightingLayout.defaultRegion
     @State private var debouncedRegion = MapSightingLayout.defaultRegion
+    @State private var visibleMapRect = ViewportSightingClustering.mapRect(
+        for: MapSightingLayout.defaultRegion,
+        viewport: CGSize(width: 900, height: 640)
+    )
     @State private var mapSize = CGSize(width: 900, height: 640)
+    @State private var uniqueTurtleTotal: Int = 0
+    @State private var resolvedCountryCount: Int = 0
+    @State private var liveCamera = LiveCameraRegion()
     @State private var cameraDebounceTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
+
+    private final class LiveCameraRegion {
+        var region: MKCoordinateRegion = MapSightingLayout.defaultRegion
+    }
 
     private var activeLanguage: AppLanguage {
         locale.language.languageCode?.identifier == "id" ? .id : .en
@@ -39,10 +50,11 @@ struct MapPageView: View {
 
     private var selected: Sighting? { sightings.first { $0.id == selectedSightingID } }
 
-    /// Active H3 resolution based on debounced zoom level (`nil` when zoomed in tightly enough for penyu pins).
+    /// Active H3 resolution based on debounced zoom level (`nil` when zoomed in tightly enough for penyu pins
+    /// in Normal Mode; always non-nil in Showcase Mode so hexagons stay visible at every zoom level).
     private var activeH3Resolution: Int? {
         guard displayMode == .h3Grid else { return nil }
-        return H3SpatialIndex.resolution(for: debouncedRegion)
+        return H3SpatialIndex.resolution(for: debouncedRegion, alwaysShowHexagons: alwaysShowHexagons)
     }
 
     private var showsH3HexGrid: Bool {
@@ -60,19 +72,9 @@ struct MapPageView: View {
         return h3Cells.first { $0.index == selectedH3Index }
     }
 
-    private var uniqueTurtleTotal: Int {
-        Set(sightings.map(\.turtleID)).count
-    }
-
-    private var resolvedCountryCount: Int {
-        H3SpatialIndex.resolvedCountryCounts(for: sightings, language: activeLanguage)
-            .filter { !$0.isoCode.isEmpty }
-            .count
-    }
-
     private var pinClusters: [MapSightingLayout.Cluster] {
         guard !showsH3HexGrid else { return [] }
-        let computed = MapSightingLayout.clusters(for: sightings, in: debouncedRegion, mapSize: mapSize)
+        let computed = MapSightingLayout.clusters(for: sightings, visibleRect: visibleMapRect, viewport: mapSize)
         guard let selectedSightingID else { return computed }
         return computed.filter { !$0.sightings.contains(where: { $0.id == selectedSightingID }) }
             + computed.filter { $0.sightings.contains(where: { $0.id == selectedSightingID }) }
@@ -106,8 +108,8 @@ struct MapPageView: View {
                             MapPolygon(coordinates: cell.boundary)
                                 .foregroundStyle(h3FillColor(for: cell, selected: isSelected))
                                 .stroke(
-                                    isSelected ? Color.white : Color.white.opacity(0.68),
-                                    lineWidth: isSelected ? 2.6 : 1.15
+                                    h3StrokeColor(for: cell, selected: isSelected),
+                                    lineWidth: isSelected ? 2.8 : (cell.densityRatio >= 0.74 ? 1.9 : 1.65)
                                 )
 
                             Annotation(cell.countryDisplayName(for: activeLanguage), coordinate: cell.center, anchor: .center) {
@@ -140,36 +142,37 @@ struct MapPageView: View {
                         }
 
                         ForEach(pinClusters) { cluster in
-                            if cluster.isMerged {
-                                Annotation("\(cluster.count) sightings", coordinate: cluster.coordinate, anchor: .center) {
+                            if let sighting = representative(for: cluster) {
+                                Annotation(
+                                    cluster.isGroup ? "\(cluster.count) sightings" : sighting.location,
+                                    coordinate: cluster.coordinate,
+                                    anchor: .bottom
+                                ) {
                                     Button {
-                                        handleClusterTap(cluster)
-                                    } label: {
-                                        ClusterMapPin(
-                                            count: cluster.count,
-                                            isSelected: isClusterSelected(cluster)
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help(clusterHelpText(for: cluster))
-                                    .accessibilityLabel("\(cluster.count) sightings across \(cluster.distinctLocationCount) locations")
-                                    .accessibilityHint(canZoomToSplit(cluster) ? "Zoom in to expand cluster" : "Open sightings at this location")
-                                }
-                                .annotationTitles(.hidden)
-                            } else if let sighting = representative(for: cluster) {
-                                Annotation(sighting.location, coordinate: cluster.coordinate, anchor: .bottom) {
-                                    Button {
-                                        selectSingleLocationCluster(cluster, sighting: sighting)
+                                        if cluster.isGroup {
+                                            handleClusterTap(cluster)
+                                        } else {
+                                            selectSingleLocationCluster(cluster, sighting: sighting)
+                                        }
                                     } label: {
                                         TurtleMapPin(
-                                            state: pinState(for: sighting),
-                                            count: cluster.count
+                                            state: cluster.isGroup
+                                                ? (isClusterSelected(cluster) ? .selected : .other)
+                                                : pinState(for: sighting),
+                                            count: cluster.count,
+                                            showsCount: cluster.isGroup
                                         )
                                     }
                                     .buttonStyle(.plain)
-                                    .help("\(sighting.displayName) · \(sighting.location)")
-                                    .accessibilityLabel("\(sighting.displayName), \(sighting.date), \(sighting.location)")
-                                    .accessibilityHint(cluster.count > 1 ? "Open sightings at this location" : "Open sighting overview")
+                                    .help(cluster.isGroup
+                                        ? clusterHelpText(for: cluster)
+                                        : "\(sighting.displayName) · \(sighting.location)")
+                                    .accessibilityLabel(cluster.isGroup
+                                        ? "\(cluster.count) sightings across \(cluster.distinctLocationCount) locations"
+                                        : "\(sighting.displayName), \(sighting.date), \(sighting.location)")
+                                    .accessibilityHint(cluster.isGroup
+                                        ? (cluster.canSplit ? "Zoom in to expand cluster" : "Open sightings at this location")
+                                        : (cluster.count > 1 ? "Open sightings at this location" : "Open sighting overview"))
                                 }
                                 .annotationTitles(.hidden)
                             }
@@ -206,35 +209,22 @@ struct MapPageView: View {
         .mapStyle(.standard(elevation: .flat, pointsOfInterest: .excludingAll))
         .mapControls { MapCompass() }
         .onMapCameraChange(frequency: .continuous) { context in
-            let nextRegion = context.region
-            visibleRegion = nextRegion
-            if !showsH3HexGrid {
-                let latRatio = max(
-                    nextRegion.span.latitudeDelta / max(debouncedRegion.span.latitudeDelta, 1e-6),
-                    debouncedRegion.span.latitudeDelta / max(nextRegion.span.latitudeDelta, 1e-6)
-                )
-                let lonRatio = max(
-                    nextRegion.span.longitudeDelta / max(debouncedRegion.span.longitudeDelta, 1e-6),
-                    debouncedRegion.span.longitudeDelta / max(nextRegion.span.longitudeDelta, 1e-6)
-                )
-                if max(latRatio, lonRatio) >= 1.18 {
-                    debouncedRegion = nextRegion
-                }
-            }
+            liveCamera.region = context.region
         }
         .onMapCameraChange(frequency: .onEnd) { context in
             let nextRegion = context.region
+            let nextRect = context.rect
             let byUser = cameraPosition.positionedByUser
-            visibleRegion = nextRegion
+            liveCamera.region = nextRegion
             cameraDebounceTask?.cancel()
             if showsH3HexGrid {
                 cameraDebounceTask = Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(70))
                     guard !Task.isCancelled else { return }
-                    applySettledRegion(nextRegion, positionedByUser: byUser)
+                    applySettledRegion(nextRegion, visibleRect: nextRect, positionedByUser: byUser)
                 }
             } else {
-                applySettledRegion(nextRegion, positionedByUser: byUser)
+                applySettledRegion(nextRegion, visibleRect: nextRect, positionedByUser: byUser)
             }
         }
         .overlay(alignment: .topLeading) { controls.padding(18) }
@@ -272,9 +262,35 @@ struct MapPageView: View {
         .clipShape(RoundedRectangle(cornerRadius: 24))
         .padding(.horizontal, 20)
         .padding(.bottom, 20)
-        .onAppear(perform: updateSightings)
+        .onAppear {
+            if alwaysShowHexagons {
+                displayMode = .h3Grid
+            }
+            refreshSightingMetrics()
+            updateSightings()
+        }
+        .onChange(of: alwaysShowHexagons) { _, enabled in
+            withAnimation(.easeOut(duration: 0.18)) {
+                displayMode = enabled ? .h3Grid : .pins
+            }
+            if enabled {
+                selectedSightingID = nil
+                selectedClusterSightings = []
+                if hasSouthBaliSightings {
+                    move(to: Self.southBaliShowcaseRegion)
+                }
+            } else {
+                selectedH3Index = nil
+            }
+        }
         .onDisappear { cameraDebounceTask?.cancel() }
-        .onChange(of: sightings) { _, _ in updateSightings() }
+        .onChange(of: sightings) { _, _ in
+            refreshSightingMetrics()
+            updateSightings()
+        }
+        .onChange(of: activeLanguage) { _, _ in
+            refreshSightingMetrics()
+        }
         .onChange(of: focusTurtleID) { _, _ in
             consumedFocusID = nil
             updateSightings()
@@ -291,9 +307,17 @@ struct MapPageView: View {
         }
     }
 
-    private func applySettledRegion(_ region: MKCoordinateRegion, positionedByUser: Bool) {
+    private func refreshSightingMetrics() {
+        uniqueTurtleTotal = Set(sightings.map(\.turtleID)).count
+        resolvedCountryCount = H3SpatialIndex.resolvedCountryCounts(for: sightings, language: activeLanguage)
+            .filter { !$0.isoCode.isEmpty }
+            .count
+    }
+
+    private func applySettledRegion(_ region: MKCoordinateRegion, visibleRect: MKMapRect, positionedByUser: Bool) {
         let previousResolution = activeH3Resolution
         debouncedRegion = region
+        visibleMapRect = visibleRect
 
         if activeH3Resolution != previousResolution {
             selectedH3Index = nil
@@ -302,29 +326,55 @@ struct MapPageView: View {
             selectedSightingID = nil
             selectedClusterSightings = []
         } else if positionedByUser, let selectedSightingID {
-            let updatedClusters = MapSightingLayout.clusters(for: sightings, in: region, mapSize: mapSize)
+            let updatedClusters = MapSightingLayout.clusters(for: sightings, visibleRect: visibleRect, viewport: mapSize)
             if let containing = updatedClusters.first(where: { $0.sightings.contains(where: { $0.id == selectedSightingID }) }),
-               containing.isMerged {
+               containing.isGroup {
                 self.selectedSightingID = nil
                 selectedClusterSightings = []
             }
         }
     }
 
+    private static let southBaliShowcaseRegion = MKCoordinateRegion(
+        center: .init(latitude: -8.705, longitude: 115.325),
+        span: .init(latitudeDelta: 0.44, longitudeDelta: 0.66)
+    )
+
+    private var hasSouthBaliSightings: Bool {
+        sightings.contains { sighting in
+            (-8.92 ... -8.48).contains(sighting.coordinate.latitude)
+                && (115.02 ... 115.68).contains(sighting.coordinate.longitude)
+        }
+    }
+
     private func h3FillColor(for cell: H3CellAggregate, selected: Bool) -> Color {
         if selected {
-            return AdaColors.navy.opacity(0.74)
+            return Color(red: 22 / 255, green: 163 / 255, blue: 88 / 255).opacity(0.92)
         }
-        // Calibrated 4-step FigCraft ocean-navy choropleth scale for sharp legibility on MapKit water tiles
+        // Game-inspired 5-step Glowing Cyan-Blue (not many) -> Ocean Teal -> Lush Teal-Green (many)
         switch cell.densityRatio {
-        case ..<0.32:
-            return AdaColors.accent.opacity(0.24)
-        case 0.32..<0.56:
-            return Color(red: 36 / 255, green: 94 / 255, blue: 142 / 255).opacity(0.38)
-        case 0.56..<0.80:
-            return AdaColors.brandBlue.opacity(0.52)
+        case ..<0.38:
+            return Color(red: 2 / 255, green: 102 / 255, blue: 174 / 255).opacity(0.56)
+        case 0.38..<0.58:
+            return Color(red: 6 / 255, green: 138 / 255, blue: 204 / 255).opacity(0.64)
+        case 0.58..<0.74:
+            return Color(red: 10 / 255, green: 162 / 255, blue: 152 / 255).opacity(0.72)
+        case 0.74..<0.88:
+            return Color(red: 16 / 255, green: 168 / 255, blue: 118 / 255).opacity(0.80)
         default:
-            return AdaColors.navy.opacity(0.66)
+            return Color(red: 22 / 255, green: 163 / 255, blue: 88 / 255).opacity(0.86)
+        }
+    }
+
+    private func h3StrokeColor(for cell: H3CellAggregate, selected: Bool) -> Color {
+        if selected { return .white }
+        switch cell.densityRatio {
+        case ..<0.58:
+            return Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255).opacity(0.92)
+        case 0.58..<0.74:
+            return Color(red: 94 / 255, green: 234 / 255, blue: 212 / 255).opacity(0.94)
+        default:
+            return Color(red: 134 / 255, green: 239 / 255, blue: 172 / 255).opacity(0.96)
         }
     }
 
@@ -342,8 +392,8 @@ struct MapPageView: View {
                   region: MKCoordinateRegion(center: .init(latitude: 6, longitude: 40), span: .init(latitudeDelta: 115, longitudeDelta: 220))),
             .init(id: "indonesia", title: "Indonesia", subtitle: "H3 Res 3–4 · Coral Triangle", icon: "water.waves",
                   region: MKCoordinateRegion(center: .init(latitude: -3.2, longitude: 118.0), span: .init(latitudeDelta: 15, longitudeDelta: 30))),
-            .init(id: "bali", title: "Bali & Nusa Penida", subtitle: "Detailed penyu pins", icon: "mappin.and.ellipse",
-                  region: MKCoordinateRegion(center: .init(latitude: -8.72, longitude: 115.32), span: .init(latitudeDelta: 0.42, longitudeDelta: 0.55))),
+            .init(id: "bali", title: "South Bali & Penida", subtitle: "H3 Res 7 · Coastal teal honeycomb", icon: "hexagon.fill",
+                  region: Self.southBaliShowcaseRegion),
             .init(id: "indianOcean", title: "India & Indian Ocean", subtitle: "H3 Res 2–3 · Reefs & atolls", icon: "globe.asia.australia",
                   region: MKCoordinateRegion(center: .init(latitude: 6.5, longitude: 68.0), span: .init(latitudeDelta: 34, longitudeDelta: 48))),
             .init(id: "americas", title: "Americas & Caribbean", subtitle: "H3 Res 2–3 · Atlantic & Pacific", icon: "globe.americas",
@@ -434,6 +484,20 @@ struct MapPageView: View {
                 Button {
                     withAnimation(.easeOut(duration: 0.16)) {
                         displayMode = mode
+                    }
+                    if mode == .h3Grid, H3SpatialIndex.resolution(for: debouncedRegion, alwaysShowHexagons: alwaysShowHexagons) == nil {
+                        let fitted = MapSightingLayout.region(containing: sightings)
+                        if H3SpatialIndex.resolution(for: fitted, alwaysShowHexagons: alwaysShowHexagons) != nil {
+                            move(to: fitted)
+                        } else {
+                            move(to: MKCoordinateRegion(
+                                center: debouncedRegion.center,
+                                span: .init(
+                                    latitudeDelta: max(debouncedRegion.span.latitudeDelta, 0.44),
+                                    longitudeDelta: max(debouncedRegion.span.longitudeDelta, 0.66)
+                                )
+                            ))
+                        }
                     }
                 } label: {
                     HStack(spacing: 5) {
@@ -802,7 +866,7 @@ struct MapPageView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "hexagon.fill")
                             .font(.system(size: 10))
-                            .foregroundStyle(AdaColors.navy)
+                            .foregroundStyle(Color(red: 13 / 255, green: 148 / 255, blue: 136 / 255))
                         Text("H3 Res \(res) (\(H3SpatialIndex.nominalScaleLabel(for: res)))")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(AdaColors.ink)
@@ -810,26 +874,27 @@ struct MapPageView: View {
                     HStack(spacing: 3) {
                         Text("Low").font(.system(size: 9.5)).foregroundStyle(AdaColors.secondaryInk)
                         ForEach(Array([
-                            AdaColors.accent.opacity(0.32),
-                            Color(red: 36 / 255, green: 94 / 255, blue: 142 / 255).opacity(0.46),
-                            AdaColors.brandBlue.opacity(0.62),
-                            AdaColors.navy.opacity(0.76)
+                            Color(red: 2 / 255, green: 102 / 255, blue: 174 / 255).opacity(0.72),
+                            Color(red: 6 / 255, green: 138 / 255, blue: 204 / 255).opacity(0.80),
+                            Color(red: 10 / 255, green: 162 / 255, blue: 152 / 255).opacity(0.86),
+                            Color(red: 16 / 255, green: 168 / 255, blue: 118 / 255).opacity(0.92),
+                            Color(red: 22 / 255, green: 163 / 255, blue: 88 / 255).opacity(0.98)
                         ].enumerated()), id: \.offset) { _, swatch in
                             RoundedRectangle(cornerRadius: 2.5)
                                 .fill(swatch)
                                 .frame(width: 12, height: 8)
                         }
-                        Text("High").font(.system(size: 9.5)).foregroundStyle(AdaColors.secondaryInk)
+                        Text("Many").font(.system(size: 9.5)).foregroundStyle(AdaColors.secondaryInk)
                     }
                 }
             } else {
                 HStack(spacing: 16) {
                     if hasMergedClusters {
-                        clusterLegendItem("Cluster")
+                        pinLegendItem("Cluster", fill: .white, showsCount: true)
                     }
-                    legendItem("Selected sighting", fill: AdaColors.navy)
-                    legendItem("Same turtle", fill: AdaColors.secondaryInk)
-                    legendItem("Other turtles", fill: .white)
+                    pinLegendItem("Selected sighting", fill: Color(red: 0, green: 46 / 255, blue: 73 / 255))
+                    pinLegendItem("Same turtle", fill: Color(red: 146 / 255, green: 167 / 255, blue: 175 / 255))
+                    pinLegendItem("Other turtles", fill: .white)
                 }
             }
 
@@ -846,23 +911,24 @@ struct MapPageView: View {
         .shadow(color: AdaColors.navy.opacity(0.06), radius: 8, y: 2)
     }
 
-    private func clusterLegendItem(_ title: String) -> some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(AdaColors.navy)
-                .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
-                .overlay(Circle().strokeBorder(AdaColors.navy.opacity(0.25), lineWidth: 0.5))
-                .frame(width: 11, height: 11)
-            Text(title).font(.system(size: 10.5))
-        }
-        .foregroundStyle(AdaColors.secondaryInk)
-    }
-
-    private func legendItem(_ title: String, fill: Color) -> some View {
-        HStack(spacing: 6) {
-            Circle().fill(fill)
-                .overlay(Circle().strokeBorder(AdaColors.secondaryInk, lineWidth: 0.75))
-                .frame(width: 9, height: 9)
+    private func pinLegendItem(_ title: String, fill: Color, showsCount: Bool = false) -> some View {
+        let navy = Color(red: 0, green: 46 / 255, blue: 73 / 255)
+        return HStack(spacing: 6) {
+            PenyuMapPinShape()
+                .fill(fill)
+                .overlay {
+                    PenyuMapPinShape()
+                        .stroke(fill == .white ? navy.opacity(0.35) : .clear, lineWidth: 0.75)
+                }
+                .overlay(alignment: .top) {
+                    if showsCount {
+                        Text("3")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .foregroundStyle(navy)
+                            .frame(width: 13, height: 13)
+                    }
+                }
+                .frame(width: 13, height: 16)
             Text(title).font(.system(size: 10.5))
         }
         .foregroundStyle(AdaColors.secondaryInk)
@@ -886,27 +952,13 @@ struct MapPageView: View {
         return "\(cluster.count) sightings · \(turtleLabel)"
     }
 
-    private func canZoomToSplit(_ cluster: MapSightingLayout.Cluster) -> Bool {
-        guard cluster.canSplit else { return false }
-        let atStreetLevel = visibleRegion.span.latitudeDelta <= 0.0012 && visibleRegion.span.longitudeDelta <= 0.0012
-        return !atStreetLevel
-    }
-
     private func handleClusterTap(_ cluster: MapSightingLayout.Cluster) {
         selectedH3Index = nil
-        if canZoomToSplit(cluster) {
+        if zoomToSplit(cluster.sightings) {
             selectedSightingID = nil
             selectedClusterSightings = []
-            var target = MapSightingLayout.region(containing: cluster.sightings, minimumSpan: 0.003)
-            if target.span.latitudeDelta >= visibleRegion.span.latitudeDelta * 0.7
-                && target.span.longitudeDelta >= visibleRegion.span.longitudeDelta * 0.7 {
-                target.span = MKCoordinateSpan(
-                    latitudeDelta: max(0.003, visibleRegion.span.latitudeDelta * 0.45),
-                    longitudeDelta: max(0.003, visibleRegion.span.longitudeDelta * 0.45)
-                )
-            }
-            move(to: target)
         } else if let sighting = representative(for: cluster) {
+            zoomClose(on: cluster.coordinate)
             selectSingleLocationCluster(cluster, sighting: sighting)
         }
     }
@@ -956,10 +1008,11 @@ struct MapPageView: View {
         if !selectedClusterSightings.contains(where: { $0.id == sighting.id }) {
             selectedClusterSightings = []
         }
+        let currentSpan = liveCamera.region.span
         move(to: MKCoordinateRegion(
             center: .init(latitude: sighting.coordinate.latitude, longitude: sighting.coordinate.longitude),
-            span: .init(latitudeDelta: min(visibleRegion.span.latitudeDelta, 0.22),
-                        longitudeDelta: min(visibleRegion.span.longitudeDelta, 0.30))
+            span: .init(latitudeDelta: min(currentSpan.latitudeDelta, 0.22),
+                        longitudeDelta: min(currentSpan.longitudeDelta, 0.30))
         ))
     }
 
@@ -971,75 +1024,79 @@ struct MapPageView: View {
     }
 
     private func zoom(by factor: Double) {
-        let span = visibleRegion.span
+        let current = liveCamera.region
         let target = MKCoordinateRegion(
-            center: visibleRegion.center,
-            span: .init(latitudeDelta: min(170, max(0.003, span.latitudeDelta * factor)),
-                        longitudeDelta: min(360, max(0.003, span.longitudeDelta * factor)))
+            center: current.center,
+            span: .init(latitudeDelta: min(170, max(0.0005, current.span.latitudeDelta * factor)),
+                        longitudeDelta: min(360, max(0.0005, current.span.longitudeDelta * factor)))
         )
         move(to: target)
+    }
+
+    private func zoomClose(on coordinate: CLLocationCoordinate2D) {
+        move(
+            to: MKCoordinateRegion(
+                center: coordinate,
+                span: MKCoordinateSpan(latitudeDelta: 0.001, longitudeDelta: 0.001)
+            ),
+            duration: 0.45
+        )
+    }
+
+    /// Frames a group's members with room around them so they separate into
+    /// their own pins. Returns false when they share one spot and can't split.
+    private func zoomToSplit(_ members: [Sighting]) -> Bool {
+        let lats = members.map(\.coordinate.latitude)
+        let lons = members.map(\.coordinate.longitude)
+        guard let minLat = lats.min(), let maxLat = lats.max(),
+              let minLon = lons.min(), let maxLon = lons.max() else { return false }
+
+        let lonSpan: Double
+        let centerLon: Double
+        if maxLon - minLon > 180 {
+            let shifted = lons.map { $0 < 0 ? $0 + 360 : $0 }
+            let sMin = shifted.min() ?? minLon
+            let sMax = shifted.max() ?? maxLon
+            lonSpan = sMax - sMin
+            let mid = (sMin + sMax) / 2
+            centerLon = mid > 180 ? mid - 360 : mid
+        } else {
+            lonSpan = maxLon - minLon
+            centerLon = (minLon + maxLon) / 2
+        }
+
+        // ~3 m: closer than this they stay one pin even fully zoomed in.
+        guard maxLat - minLat > 0.00003 || lonSpan > 0.00003 else { return false }
+        let region = MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: (minLat + maxLat) / 2, longitude: centerLon),
+            span: MKCoordinateSpan(
+                latitudeDelta: max((maxLat - minLat) * 3, 0.0006),
+                longitudeDelta: max(lonSpan * 3, 0.0006)
+            )
+        )
+        move(to: region, duration: 0.45)
+        return true
     }
 
     private func fitAll() {
         selectedSightingID = nil
         selectedClusterSightings = []
         selectedH3Index = nil
+        if alwaysShowHexagons && displayMode == .h3Grid && hasSouthBaliSightings && resolvedCountryCount < 4 {
+            move(to: Self.southBaliShowcaseRegion)
+            return
+        }
         move(to: MapSightingLayout.region(containing: sightings))
     }
 
-    private func move(to region: MKCoordinateRegion) {
+    private func move(to region: MKCoordinateRegion, duration: Double = 0.25) {
         cameraDebounceTask?.cancel()
-        visibleRegion = region
+        liveCamera.region = region
         debouncedRegion = region
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+        visibleMapRect = ViewportSightingClustering.mapRect(for: region, viewport: mapSize)
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: duration)) {
             cameraPosition = .region(region)
         }
-    }
-}
-
-struct ClusterMapPin: View {
-    let count: Int
-    var isSelected: Bool = false
-
-    private var diameter: CGFloat {
-        switch count {
-        case ..<10: 34
-        case ..<100: 40
-        case ..<1000: 46
-        default: 52
-        }
-    }
-
-    private var fontSize: CGFloat {
-        switch count {
-        case ..<10: 13.5
-        case ..<100: 14
-        case ..<1000: 14.5
-        default: 13
-        }
-    }
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(isSelected ? AdaColors.brandBlue : AdaColors.navy)
-                .overlay {
-                    Circle().strokeBorder(.white, lineWidth: 2.5)
-                }
-                .overlay {
-                    Circle().strokeBorder(AdaColors.navy.opacity(0.18), lineWidth: 0.75)
-                }
-
-            Text("\(count)")
-                .font(.system(size: fontSize, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .padding(.horizontal, 4)
-        }
-        .frame(width: diameter, height: diameter)
-        .shadow(color: AdaColors.navy.opacity(0.26), radius: 6, y: 2.5)
-        .contentShape(Circle())
     }
 }
 
@@ -1048,38 +1105,59 @@ private struct H3CellBadge: View {
     let countryLabel: String?
     let isSelected: Bool
 
-    var body: some View {
-        HStack(spacing: 5) {
-            if let countryLabel {
-                Text(countryLabel)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(isSelected ? .white : AdaColors.navy)
-                    .lineLimit(1)
-            } else {
-                Image("AdaPenyuMark")
-                    .resizable()
-                    .renderingMode(.template)
-                    .scaledToFit()
-                    .frame(width: 11, height: 11)
-                    .foregroundStyle(isSelected ? .white : AdaColors.navy)
-            }
-
-            Text("\(cell.uniqueTurtleCount)")
-                .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(isSelected ? AdaColors.navy : .white)
-                .padding(.horizontal, 6)
-                .frame(minWidth: 20)
-                .frame(height: 18)
-                .background(isSelected ? .white : AdaColors.navy, in: Capsule())
+    private var badgeAccent: Color {
+        switch cell.densityRatio {
+        case ..<0.58:
+            Color(red: 2 / 255, green: 124 / 255, blue: 196 / 255)
+        case 0.58..<0.74:
+            Color(red: 10 / 255, green: 152 / 255, blue: 142 / 255)
+        default:
+            Color(red: 18 / 255, green: 148 / 255, blue: 82 / 255)
         }
-        .padding(.leading, countryLabel == nil ? 6 : 8)
-        .padding(.trailing, 4)
-        .frame(height: 26)
-        .background(isSelected ? AdaColors.navy : AdaColors.card, in: Capsule())
-        .overlay(
-            Capsule().stroke(isSelected ? Color.white : AdaColors.navy.opacity(0.18), lineWidth: isSelected ? 1.5 : 1)
-        )
-        .shadow(color: AdaColors.navy.opacity(isSelected ? 0.30 : 0.16), radius: isSelected ? 8 : 4, y: 2)
+    }
+
+    var body: some View {
+        Group {
+            if let countryLabel {
+                HStack(spacing: 4) {
+                    Text(countryLabel)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(isSelected ? .white : AdaColors.navy)
+                        .lineLimit(1)
+
+                    Text("\(cell.uniqueTurtleCount)")
+                        .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(isSelected ? badgeAccent : .white)
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 16)
+                        .frame(height: 15)
+                        .background(isSelected ? .white : badgeAccent, in: Capsule())
+                }
+                .padding(.leading, 7)
+                .padding(.trailing, 3)
+                .frame(height: 20)
+                .background(isSelected ? badgeAccent : Color.white.opacity(0.94), in: Capsule())
+                .overlay(
+                    Capsule().stroke(isSelected ? Color.white : badgeAccent.opacity(0.28), lineWidth: isSelected ? 1.5 : 0.9)
+                )
+            } else {
+                // Compact minimal count pill so the bigger glowing Blue / Teal-Green hexagon stays the visual hero
+                Text("\(cell.uniqueTurtleCount)")
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(isSelected ? badgeAccent : .white)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 19)
+                    .frame(height: 17)
+                    .background(
+                        isSelected ? Color.white : Color(red: 6 / 255, green: 24 / 255, blue: 38 / 255).opacity(0.72),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().stroke(isSelected ? badgeAccent : Color.white.opacity(0.55), lineWidth: isSelected ? 1.25 : 0.85)
+                    )
+            }
+        }
+        .shadow(color: Color.black.opacity(isSelected ? 0.24 : 0.16), radius: isSelected ? 6 : 3, y: 1.5)
         .contentShape(Capsule())
     }
 }

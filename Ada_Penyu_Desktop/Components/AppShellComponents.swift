@@ -10,6 +10,41 @@ enum AdaSidebarStyle {
     static let animation = Animation.spring(response: 0.34, dampingFraction: 0.88)
 }
 
+/// Circular account avatar that displays the user's custom photo when set,
+/// or falls back cleanly to their initial inside a crisp FigCraft circle.
+struct AccountAvatarView: View {
+    let image: NSImage?
+    let initial: String
+    let size: CGFloat
+    var background: Color = AdaColors.navy
+    var borderColor: Color = .white.opacity(0.24)
+    var borderWidth: CGFloat = 1
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Circle()
+                    .fill(background)
+                    .overlay {
+                        Text(initial)
+                            .font(.system(size: max(11, (size * 0.4).rounded()), weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay {
+            Circle()
+                .strokeBorder(borderColor, lineWidth: borderWidth)
+        }
+    }
+}
+
 struct SidebarView: View {
     @Binding var selection: AppSection
     @Binding var selectedCondition: TurtleCondition?
@@ -26,7 +61,10 @@ struct SidebarView: View {
     var accountEmail = ""
     var accountOrganization = ""
     var accountRole = ""
+    var accountAvatarImage: NSImage? = nil
     var isDemoWorkspace = false
+    var onChangeAccountPhoto: (() -> Void)? = nil
+    var onOpenWebsite: (() -> Void)? = { NSWorkspace.shared.open(AdaPenyuLinks.officialWebsiteURL) }
     var onSignOut: (() -> Void)? = nil
 
     var isCollapsed = false
@@ -256,6 +294,7 @@ struct SidebarView: View {
                     accountEmail: accountEmail,
                     accountOrganization: accountOrganization,
                     roleBadge: resolvedRoleBadge,
+                    accountAvatarImage: accountAvatarImage,
                     actions: accountMenuModel.popupActions(dismiss: { isAccountPopupPresented = false })
                 )
             }
@@ -269,8 +308,10 @@ struct SidebarView: View {
 
     private var accountMenuModel: SidebarAccountMenuModel {
         let model = SidebarAccountMenuModel()
+        model.onChangeAccountPhoto = onChangeAccountPhoto
         model.onOpenProductSettings = onOpenProductSettings
         model.isSettingsNavigationDisabled = isNavigationLocked
+        model.onOpenWebsite = onOpenWebsite
         model.onOpenAuthSettings = onOpenAuthSettings
         model.onSignOut = onSignOut
         model.localize = { key in localization?.localized(key) ?? key }
@@ -284,14 +325,14 @@ struct SidebarView: View {
 
     private var accountLabel: some View {
         HStack(spacing: isCollapsed ? 0 : 10) {
-            Circle()
-                .fill(isCollapsed ? .white.opacity(0.2) : AdaColors.navySoft)
-                .frame(width: 32, height: 32)
-                .overlay {
-                    Text(accountInitial)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
+            AccountAvatarView(
+                image: accountAvatarImage,
+                initial: accountInitial,
+                size: 32,
+                background: isCollapsed ? .white.opacity(0.2) : AdaColors.navySoft,
+                borderColor: .white.opacity(accountAvatarImage != nil ? 0.35 : 0.14),
+                borderWidth: 1
+            )
 
             if !isCollapsed {
                 VStack(alignment: .leading, spacing: 2) {
@@ -356,7 +397,9 @@ struct SidebarView: View {
 
 struct SidebarAccountPopupAction: Identifiable {
     enum Kind {
+        case changePhoto
         case settings
+        case visitWebsite
         case debugEndpoint
         case signOut
     }
@@ -379,6 +422,7 @@ struct SidebarAccountPopupCard: View {
     let accountEmail: String
     let accountOrganization: String
     let roleBadge: String
+    var accountAvatarImage: NSImage? = nil
     let actions: [SidebarAccountPopupAction]
 
     private var initial: String {
@@ -398,14 +442,14 @@ struct SidebarAccountPopupCard: View {
     var body: some View {
         AdaPopupCardSurface(width: 268, cornerRadius: 18, padding: 10) {
             HStack(spacing: 10) {
-                Circle()
-                    .fill(AdaColors.navy)
-                    .frame(width: 36, height: 36)
-                    .overlay {
-                        Text(initial)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
+                AccountAvatarView(
+                    image: accountAvatarImage,
+                    initial: initial,
+                    size: 40,
+                    background: AdaColors.navy,
+                    borderColor: AdaColors.line,
+                    borderWidth: 1
+                )
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -481,13 +525,19 @@ struct SidebarAccountPopupCard: View {
 }
 
 final class SidebarAccountMenuModel: NSObject {
+    var onChangeAccountPhoto: (() -> Void)?
     var onOpenProductSettings: (() -> Void)?
     var isSettingsNavigationDisabled = false
+    var onOpenWebsite: (() -> Void)?
     var onOpenAuthSettings: (() -> Void)?
     var onSignOut: (() -> Void)?
     var localize: (String) -> String = { $0 }
 
+    @objc func changeAccountPhoto(_ sender: NSMenuItem) { onChangeAccountPhoto?() }
+
     @objc func openProductSettings(_ sender: NSMenuItem) { onOpenProductSettings?() }
+
+    @objc func openWebsite(_ sender: NSMenuItem) { onOpenWebsite?() }
 
     @objc func openSettings(_ sender: NSMenuItem) { onOpenAuthSettings?() }
 
@@ -495,6 +545,20 @@ final class SidebarAccountMenuModel: NSObject {
 
     func popupActions(dismiss: @escaping () -> Void = {}) -> [SidebarAccountPopupAction] {
         var result: [SidebarAccountPopupAction] = []
+
+        if let changePhoto = onChangeAccountPhoto {
+            result.append(SidebarAccountPopupAction(
+                id: "changePhoto",
+                kind: .changePhoto,
+                title: localize("Change Photo…"),
+                icon: "person.crop.circle.badge.plus",
+                isEnabled: true,
+                perform: {
+                    dismiss()
+                    changePhoto()
+                }
+            ))
+        }
 
         if let openProduct = onOpenProductSettings {
             result.append(SidebarAccountPopupAction(
@@ -507,6 +571,21 @@ final class SidebarAccountMenuModel: NSObject {
                 perform: {
                     dismiss()
                     openProduct()
+                }
+            ))
+        }
+
+        if let openWebsite = onOpenWebsite {
+            result.append(SidebarAccountPopupAction(
+                id: "visitWebsite",
+                kind: .visitWebsite,
+                title: localize("Visit adapenyu.com"),
+                subtitle: "www.adapenyu.com",
+                icon: "globe",
+                isEnabled: true,
+                perform: {
+                    dismiss()
+                    openWebsite()
                 }
             ))
         }
@@ -551,12 +630,26 @@ final class SidebarAccountMenuModel: NSObject {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
+        if onChangeAccountPhoto != nil {
+            let item = NSMenuItem(title: localize("Change Photo…"), action: #selector(changeAccountPhoto(_:)), keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: "person.crop.circle.badge.plus", accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+
         if onOpenProductSettings != nil {
             let item = NSMenuItem(title: localize("Settings…"), action: #selector(openProductSettings(_:)), keyEquivalent: ",")
             item.keyEquivalentModifierMask = [.command]
             item.target = self
             item.isEnabled = !isSettingsNavigationDisabled
             item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+
+        if onOpenWebsite != nil {
+            let item = NSMenuItem(title: localize("Visit adapenyu.com"), action: #selector(openWebsite(_:)), keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
             menu.addItem(item)
         }
 

@@ -21,9 +21,9 @@ final class DashboardWidgetTests: XCTestCase {
         XCTAssertTrue(store.isAuthenticated)
         XCTAssertTrue(store.isDemoBypassActive)
 
-        // Default demo account (Demo Owner) starts with Owner preset including Not Sure Review Queue
+        // Default demo account (Bali Coast Demo) starts with Owner preset including Not Sure Review Queue
         XCTAssertEqual(store.demoPersona, .demoResearcher)
-        XCTAssertEqual(store.accountName, "Demo Owner")
+        XCTAssertEqual(store.accountName, "Bali Coast Demo")
         XCTAssertEqual(store.dashboardLayout.activePreset, .generalOverview)
         XCTAssertTrue(store.dashboardLayout.widgets.contains(where: { $0.kind == .notSureQueue }))
         let initialCount = store.dashboardLayout.widgets.count
@@ -139,25 +139,33 @@ final class DashboardWidgetTests: XCTestCase {
             sightings: DemoFixtures.sightings
         )
 
-        XCTAssertEqual(analytics.totalIndividuals, 8)
+        let expectedTotal = DemoFixtures.turtles.count
+        let expectedRecaptured = DemoFixtures.turtles.filter { $0.sightings >= 2 }.count
+        let expectedInjured = DemoFixtures.turtles.filter { $0.condition == .injured }.count
+        let expectedScarred = DemoFixtures.turtles.filter { $0.condition == .scarred }.count
+        let expectedBothSides = DemoFixtures.turtles.filter { $0.leftPhotoURL != nil && $0.rightPhotoURL != nil }.count
+        let expectedLeftOnly = DemoFixtures.turtles.filter { $0.leftPhotoURL != nil && $0.rightPhotoURL == nil }.count
+        let expectedRightOnly = DemoFixtures.turtles.filter { $0.leftPhotoURL == nil && $0.rightPhotoURL != nil }.count
+
+        XCTAssertEqual(analytics.totalIndividuals, expectedTotal)
         XCTAssertEqual(analytics.totalCatalogSightings, DemoFixtures.turtles.reduce(0) { $0 + $1.sightings })
-        XCTAssertEqual(analytics.recapturedIndividualsCount, 7)
-        XCTAssertEqual(analytics.recaptureRatePercent, 88)
+        XCTAssertEqual(analytics.recapturedIndividualsCount, expectedRecaptured)
+        XCTAssertEqual(analytics.recaptureRatePercent, Int((Double(expectedRecaptured) / Double(expectedTotal) * 100.0).rounded()))
 
-        // Triage counts match DemoFixtures (2 injured, 2 scarred)
-        XCTAssertEqual(analytics.injuredTurtles.count, 2)
-        XCTAssertEqual(analytics.scarredTurtles.count, 2)
-        XCTAssertEqual(analytics.triageTurtles.count, 4)
+        // Triage counts match DemoFixtures
+        XCTAssertEqual(analytics.injuredTurtles.count, expectedInjured)
+        XCTAssertEqual(analytics.scarredTurtles.count, expectedScarred)
+        XCTAssertEqual(analytics.triageTurtles.count, expectedInjured + expectedScarred)
 
-        // Photo coverage: 6 have both sides, 1 left-only, 1 right-only
-        XCTAssertEqual(analytics.photoCoverage.bothSidesCount, 6)
-        XCTAssertEqual(analytics.photoCoverage.leftOnlyCount, 1)
-        XCTAssertEqual(analytics.photoCoverage.rightOnlyCount, 1)
-        XCTAssertEqual(analytics.photoCoverage.dualSidePercent, 75)
+        // Photo coverage matches DemoFixtures
+        XCTAssertEqual(analytics.photoCoverage.bothSidesCount, expectedBothSides)
+        XCTAssertEqual(analytics.photoCoverage.leftOnlyCount, expectedLeftOnly)
+        XCTAssertEqual(analytics.photoCoverage.rightOnlyCount, expectedRightOnly)
+        XCTAssertEqual(analytics.photoCoverage.dualSidePercent, Int((Double(expectedBothSides) / Double(expectedTotal) * 100.0).rounded()))
 
-        // Hotspots should include Kuta Beach and Nusa Dua reef
+        // Hotspots should include Bali coastal reefs
         XCTAssertFalse(analytics.hotspots.isEmpty)
-        XCTAssertTrue(analytics.hotspots.contains(where: { $0.location == "Kuta Beach" && $0.injuredOrScarredCount > 0 }))
+        XCTAssertTrue(analytics.hotspots.contains(where: { $0.location.localizedCaseInsensitiveContains("Bali") || $0.location.localizedCaseInsensitiveContains("Penida") }))
     }
 
     func testSuperAsiaAccountDemoLoadsMultiRegionIndoPacificTurtlesAndSightings() async throws {

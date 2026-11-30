@@ -63,6 +63,44 @@ final class ReviewRegressionTests: XCTestCase {
         XCTAssertEqual(detail.sightingLogs.first?.location, "Reef")
     }
 
+    func testMobileBodySpotsKeepSurfaceCoordinatesAndTheirOwnPhotos() throws {
+        let data = APIFixtures.data("""
+        {"id":"10000000-0000-4000-8000-000000000004","observed_at":"2026-02-01T00:00:00Z",
+        "event":{"type":"sighting"},"location":{"name":"Reef","coordinates":null},
+        "body_spots":[
+          {"id":"10000000-0000-4000-8000-000000000005","region":"plastron","surface":"bottom",
+           "x":0.4,"y":0.65,"condition":"injured","commensal":"barnacle","notes":"Healing edge"},
+          {"id":"10000000-0000-4000-8000-000000000006","region":"front_flipper_left","surface":"top",
+           "x":0.2,"y":0.3,"condition":null,"commensal":"algae","notes":null}
+        ],
+        "photos":[
+          {"url":"/face"},
+          {"url":"/spot","download_url":"https://cdn.example/spot.jpg","body_spot_id":"10000000-0000-4000-8000-000000000005"}
+        ],
+        "condition":{"status":"injured","markings":[
+          {"id":"10000000-0000-4000-8000-000000000005","region":"carapace","kind":"wound","notes":"Legacy copy"},
+          {"id":"10000000-0000-4000-8000-000000000007","region":"tail","kind":"scratch"}
+        ]}}
+        """)
+        let logs = try JSONDecoder.api.decode(V2Sighting.self, from: data).logs
+        XCTAssertEqual(logs.filter { !$0.isBodyConditionRecord }.count, 1)
+        let records = logs.filter(\.isBodyConditionRecord)
+        XCTAssertEqual(records.count, 3)
+        let plastron = try XCTUnwrap(records.first { $0.bodyPart == .carapace })
+        XCTAssertEqual(plastron.bodyRegionName, "Plastron · Bottom")
+        XCTAssertEqual(plastron.status, "Injured · Barnacle")
+        XCTAssertEqual(plastron.markingCondition, .injured)
+        XCTAssertEqual(plastron.notes, "Healing edge")
+        XCTAssertEqual(plastron.bodySpot, TurtleBodySpot(surface: .bottom, x: 0.4, y: 0.65))
+        XCTAssertEqual(plastron.photoPaths, ["https://cdn.example/spot.jpg"])
+        XCTAssertEqual(plastron.sourceSightingID, logs.first?.id)
+        let flipper = try XCTUnwrap(records.first { $0.bodyPart == .flipperLeft })
+        XCTAssertEqual(flipper.status, "Algae")
+        XCTAssertNil(flipper.markingCondition)
+        XCTAssertTrue(flipper.photoPaths.isEmpty)
+        XCTAssertEqual(records.first { $0.bodyPart == .tail }?.photoPaths, ["/face"])
+    }
+
     func testBodyMarkingRetainsItsParentSightingLink() throws {
         let logs = try encounter(condition: "null").logs
         XCTAssertTrue(logs.allSatisfy { $0.sourceSightingID == "10000000-0000-4000-8000-000000000004" })

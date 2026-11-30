@@ -40,7 +40,7 @@ struct V2Location: Decodable {
 struct V2Condition: Decodable {
     let status: String?
     let notes: String?
-    let markings: [Marking]
+    let markings: [Marking]?
     struct Marking: Decodable {
         let id: UUID
         let region: String
@@ -50,12 +50,34 @@ struct V2Condition: Decodable {
     }
 }
 
+struct V2BodySpot: Decodable {
+    let id: UUID
+    let region: String
+    let surface: String
+    let x: Double
+    let y: Double
+    let condition: String?
+    let commensal: String?
+    let notes: String?
+
+    var kindLabel: String {
+        let conditionLabel = condition == "other" ? "Other condition" : condition?.capitalized
+        let commensalLabel = commensal == "other" ? "Other attachment" : commensal?.capitalized
+        return [conditionLabel, commensalLabel].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    var healthCondition: TurtleCondition? {
+        condition == "fibropapilloma" ? .injured : TurtleCondition(apiValue: condition)
+    }
+}
+
 struct V2LogPhoto: Decodable {
     let url: String
     let downloadURL: String?
     let markingId: UUID?
+    let bodySpotId: UUID?
     enum CodingKeys: String, CodingKey {
-        case url, downloadURL = "download_url", markingId = "marking_id"
+        case url, downloadURL = "download_url", markingId = "marking_id", bodySpotId = "body_spot_id"
     }
 
     /// The bytes the desktop can actually fetch. A signed download URL wins
@@ -78,6 +100,7 @@ struct V2Sighting: Decodable {
     let measurements: Measurements?
     let notes: String?
     let photos: [V2LogPhoto]
+    let bodySpots: [V2BodySpot]
     struct Event: Decodable { let type: String }
     struct Measurements: Decodable {
         let length: Double?
@@ -86,7 +109,7 @@ struct V2Sighting: Decodable {
         enum CodingKeys: String, CodingKey { case length = "carapace_length_cm", width = "carapace_width_cm", weight = "weight_kg" }
     }
     enum CodingKeys: String, CodingKey {
-        case id, event, location, condition, measurements, notes, photos, observedAt = "observed_at"
+        case id, event, location, condition, measurements, notes, photos, observedAt = "observed_at", bodySpots = "body_spots"
     }
 
     init(from decoder: Decoder) throws {
@@ -99,6 +122,7 @@ struct V2Sighting: Decodable {
         measurements = try container.decodeIfPresent(Measurements.self, forKey: .measurements)
         notes = try container.decodeIfPresent(String.self, forKey: .notes)
         photos = try container.decodeIfPresent([V2LogPhoto].self, forKey: .photos) ?? []
+        bodySpots = try container.decodeIfPresent([V2BodySpot].self, forKey: .bodySpots) ?? []
     }
 
     var measurement: TurtleMeasurement? {
@@ -114,14 +138,25 @@ struct V2Sighting: Decodable {
             status: event.type.replacingOccurrences(of: "_", with: " ").capitalized,
             condition: TurtleCondition(apiValue: condition?.status), notes: notes, coordinate: location.coordinate,
             sourceSightingID: id.uuidString, photoPaths: allPhotoPaths)
-        let parts: [String: TurtleBodyPart] = ["head": .head, "carapace": .carapace,
+        let parts: [String: TurtleBodyPart] = ["head": .head, "carapace": .carapace, "plastron": .carapace,
             "front_flipper_left": .flipperLeft, "front_flipper_right": .flipperRight,
             "rear_flipper_left": .footLeft, "rear_flipper_right": .footRight, "tail": .tail]
-        let untagged = photos.filter { $0.markingId == nil }.map(\.fetchPath).filter { !$0.isEmpty }
+        let spotLogs = bodySpots.compactMap { spot -> TurtleLogSummary? in
+            guard let part = parts[spot.region], let surface = TurtleBodySurface(rawValue: spot.surface) else { return nil }
+            let position = TurtleBodySpot(surface: surface, x: min(max(spot.x, 0), 1), y: min(max(spot.y, 0), 1))
+            let attached = photos.filter { $0.bodySpotId == spot.id }.map(\.fetchPath).filter { !$0.isEmpty }
+            return TurtleLogSummary(id: spot.id.uuidString, date: date, location: location.name,
+                status: spot.kindLabel, condition: spot.healthCondition, notes: spot.notes,
+                coordinate: location.coordinate, bodyPart: part, bodySpot: position,
+                sourceSightingID: id.uuidString, photoPaths: attached)
+        }
+        let spotIDs = Set(spotLogs.map(\.id))
+        let untagged = photos.filter { $0.markingId == nil && $0.bodySpotId == nil }
+            .map(\.fetchPath).filter { !$0.isEmpty }
         // The encounter status stays on the sighting row. Each marking is tinted
         // from its own kind, and only inherits photos that were not tagged to a part.
-        return [encounter] + (condition?.markings ?? []).compactMap { marking in
-            guard let part = parts[marking.region] else { return nil }
+        let legacyLogs = (condition?.markings ?? []).compactMap { marking -> TurtleLogSummary? in
+            guard !spotIDs.contains(marking.id.uuidString), let part = parts[marking.region] else { return nil }
             let tagged = photos.filter { $0.markingId == marking.id }.map(\.fetchPath).filter { !$0.isEmpty }
             return TurtleLogSummary(id: marking.id.uuidString, date: date, location: location.name,
                 status: marking.kind.replacingOccurrences(of: "_", with: " ").capitalized,
@@ -130,6 +165,7 @@ struct V2Sighting: Decodable {
                 sourceSightingID: id.uuidString,
                 photoPaths: tagged.isEmpty ? untagged : tagged)
         }
+        return [encounter] + spotLogs + legacyLogs
     }
 }
 

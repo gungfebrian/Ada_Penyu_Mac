@@ -182,6 +182,11 @@ private enum TurtleBodyArtwork {
         )
     ]
 
+    // The API positions describe the tight iOS artwork bounds inside the square canvas.
+    static let artworkBounds = parts.reduce(into: CGRect.null) { bounds, art in
+        bounds = bounds.union(art.frame)
+    }
+
 }
 
 private struct BodyPartShape: Shape {
@@ -199,6 +204,8 @@ private struct BodyPartShape: Shape {
 /// The iOS illustration geometry, colored with the Mac's recorded conditions.
 struct TurtleBodyDiagram: View {
     let highlights: [TurtleBodyPart: TurtleCondition]
+    var surface: TurtleBodySurface = .top
+    var spots: [TurtleLogSummary] = []
 
     private static let neutralTint = AdaColors.tertiaryInk.opacity(0.55)
 
@@ -212,7 +219,8 @@ struct TurtleBodyDiagram: View {
             ZStack(alignment: .topLeading) {
                 Color.clear
                 ForEach(TurtleBodyArtwork.parts, id: \.part) { art in
-                    let condition = highlights[art.part]
+                    let part = anatomicalPart(for: art.part)
+                    let condition = highlights[part]
                     Image(art.part.imageName)
                         .renderingMode(.template)
                         .resizable()
@@ -223,12 +231,37 @@ struct TurtleBodyDiagram: View {
                         }
                         .frame(width: art.frame.width * scale, height: art.frame.height * scale)
                         .position(x: xInset + art.frame.midX * scale, y: yInset + art.frame.midY * scale)
-                        .accessibilityLabel("\(art.part.displayName)\(condition.map { ": \($0.rawValue)" } ?? "")")
+                        .accessibilityLabel("\(part.displayName)\(condition.map { ": \($0.rawValue)" } ?? "")")
+                }
+                ForEach(spots) { log in
+                    if let spot = log.bodySpot, spot.surface == surface {
+                        let bounds = TurtleBodyArtwork.artworkBounds
+                        Circle()
+                            .fill((log.condition ?? .unknown).tint)
+                            .overlay { Circle().strokeBorder(.white, lineWidth: 1.5) }
+                            .frame(width: 12, height: 12)
+                            .position(
+                                x: xInset + (bounds.minX + bounds.width * spot.x) * scale,
+                                y: yInset + (bounds.minY + bounds.height * spot.y) * scale
+                            )
+                            .accessibilityLabel("\(log.bodyRegionName ?? "Body spot"), \(log.status)")
+                    }
                 }
             }
         }
         .aspectRatio(1, contentMode: .fit)
         .frame(maxWidth: 230)
         .frame(maxWidth: .infinity)
+    }
+
+    private func anatomicalPart(for drawnPart: TurtleBodyPart) -> TurtleBodyPart {
+        guard surface == .bottom else { return drawnPart }
+        switch drawnPart {
+        case .flipperLeft: return .flipperRight
+        case .flipperRight: return .flipperLeft
+        case .footLeft: return .footRight
+        case .footRight: return .footLeft
+        default: return drawnPart
+        }
     }
 }

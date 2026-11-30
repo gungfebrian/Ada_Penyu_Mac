@@ -32,58 +32,39 @@ struct TurtleBrandMark: View {
     }
 }
 
-/// Seamless teardrop map pin matching the FigCraft AdaPenyu sighting marker
-/// (`figcraft-258.png` & `figcraft-1000.png`).
-struct PenyuMapPinShape: Shape {
+private extension Color {
+    static let turtlePinNavy = Color(red: 0, green: 46 / 255, blue: 73 / 255) // #002E49
+    static let turtlePinMuted = Color(red: 146 / 255, green: 167 / 255, blue: 175 / 255) // #92A7AF
+}
+
+/// Circular head with a soft, rounded drop tip matching Mobile `TurtlePinShape`.
+private struct TurtlePinShape: Shape {
     func path(in rect: CGRect) -> Path {
-        let width = rect.width
-        let height = rect.height
-        let radius = width * 0.5
-        let center = CGPoint(x: rect.midX, y: rect.minY + radius)
-        let angleDegrees: Double = 24
-        let angle = angleDegrees * .pi / 180
-
-        let rightJoin = CGPoint(
-            x: center.x + radius * CGFloat(cos(angle)),
-            y: center.y + radius * CGFloat(sin(angle))
-        )
-        let leftJoin = CGPoint(
-            x: center.x - radius * CGFloat(cos(angle)),
-            y: center.y + radius * CGFloat(sin(angle))
-        )
-        let tip = CGPoint(x: rect.midX, y: rect.maxY)
-
-        // Unit tangent along the circle moving downward into the pin tail.
-        let tangentLen = (height - rightJoin.y) * 0.42
-        let rightCtrl1 = CGPoint(
-            x: rightJoin.x - CGFloat(sin(angle)) * tangentLen,
-            y: rightJoin.y + CGFloat(cos(angle)) * tangentLen
-        )
-        let rightCtrl2 = CGPoint(
-            x: tip.x + width * 0.08,
-            y: tip.y - (height - rightJoin.y) * 0.22
-        )
-        let leftCtrl1 = CGPoint(
-            x: tip.x - width * 0.08,
-            y: tip.y - (height - leftJoin.y) * 0.22
-        )
-        let leftCtrl2 = CGPoint(
-            x: leftJoin.x + CGFloat(sin(angle)) * tangentLen,
-            y: leftJoin.y + CGFloat(cos(angle)) * tangentLen
-        )
-
+        let w = rect.width
+        let h = rect.height
         var path = Path()
-        path.addArc(
-            center: center,
-            radius: radius,
-            startAngle: .degrees(180 - angleDegrees),
-            endAngle: .degrees(angleDegrees),
-            clockwise: false
-        )
-        path.addCurve(to: tip, control1: rightCtrl1, control2: rightCtrl2)
-        path.addCurve(to: leftJoin, control1: leftCtrl1, control2: leftCtrl2)
+        path.move(to: CGPoint(x: w * 0.5, y: 0))
+        path.addCurve(to: CGPoint(x: w, y: w * 0.5),
+                      control1: CGPoint(x: w * 0.776, y: 0), control2: CGPoint(x: w, y: w * 0.224))
+        path.addCurve(to: CGPoint(x: w * 0.65, y: w * 0.977),
+                      control1: CGPoint(x: w, y: w * 0.725), control2: CGPoint(x: w * 0.855, y: w * 0.916))
+        path.addCurve(to: CGPoint(x: w * 0.5, y: h),
+                      control1: CGPoint(x: w * 0.57, y: h * 0.94), control2: CGPoint(x: w * 0.55, y: h))
+        path.addCurve(to: CGPoint(x: w * 0.35, y: w * 0.977),
+                      control1: CGPoint(x: w * 0.45, y: h), control2: CGPoint(x: w * 0.43, y: h * 0.94))
+        path.addCurve(to: CGPoint(x: 0, y: w * 0.5),
+                      control1: CGPoint(x: w * 0.145, y: w * 0.916), control2: CGPoint(x: 0, y: w * 0.725))
+        path.addCurve(to: CGPoint(x: w * 0.5, y: 0),
+                      control1: CGPoint(x: 0, y: w * 0.224), control2: CGPoint(x: w * 0.224, y: 0))
         path.closeSubpath()
         return path
+    }
+}
+
+/// Seamless teardrop map pin matching Mobile `TurtleMapPinView` (`52 × 64`, `anchor: .bottom`).
+struct PenyuMapPinShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        TurtlePinShape().path(in: rect)
     }
 }
 
@@ -94,63 +75,82 @@ struct TurtleMapPin: View {
         case other
     }
 
+    static let size = CGSize(width: 52, height: 64)
+
     let state: PinState
     var count: Int = 1
+    var showsCount: Bool = false
+    var isUnknown: Bool = false
 
-    init(state: PinState, count: Int = 1) {
+    init(state: PinState, count: Int = 1, showsCount: Bool = false, isUnknown: Bool = false) {
         self.state = state
         self.count = count
+        self.showsCount = showsCount
+        self.isUnknown = isUnknown
     }
 
-    init(isSelected: Bool, count: Int = 1) {
+    init(isSelected: Bool, count: Int = 1, showsCount: Bool = false, isUnknown: Bool = false) {
         self.state = isSelected ? .selected : .other
         self.count = count
+        self.showsCount = showsCount
+        self.isUnknown = isUnknown
     }
 
     private var fillColor: Color {
         switch state {
-        case .selected: AdaColors.navy
-        case .linked: AdaColors.secondaryInk
+        case .selected: Color.turtlePinNavy
+        case .linked: Color.turtlePinMuted
         case .other: .white
         }
     }
 
     private var iconColor: Color {
-        state == .other ? AdaColors.navy : .white
+        state == .other ? Color.turtlePinNavy : .white
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            PenyuMapPinShape()
-                .fill(fillColor)
-                .overlay {
-                    PenyuMapPinShape()
-                        .stroke(state == .other ? AdaColors.navy.opacity(0.08) : Color.white.opacity(0.18), lineWidth: 1)
+        TurtlePinShape()
+            .fill(fillColor)
+            .frame(width: Self.size.width, height: Self.size.height)
+            .overlay(alignment: .top) {
+                Group {
+                    if showsCount && count > 1 {
+                        Text("\(count)")
+                            .font(.system(size: 20, weight: .bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .padding(.horizontal, 6)
+                    } else if isUnknown {
+                        Text("?")
+                            .font(.system(size: 20, weight: .bold))
+                    } else {
+                        Image("TurtleMapPinIcon")
+                            .renderingMode(.template)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 34, height: 34)
+                    }
                 }
-
-            Image("TurtleMapPinIcon")
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 24, height: 24)
                 .foregroundStyle(iconColor)
-                .padding(.top, 8)
-        }
-        .frame(width: 40, height: 52)
-        .overlay(alignment: .topTrailing) {
-            if count > 1 {
-                Text(count.formatted())
-                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                    .foregroundStyle(state == .other ? .white : AdaColors.navy)
-                    .padding(.horizontal, 5)
-                    .frame(minWidth: 18, minHeight: 18)
-                    .background(state == .other ? AdaColors.navy : .white, in: Capsule())
-                    .overlay(Capsule().stroke(state == .other ? .white : AdaColors.navy.opacity(0.18), lineWidth: 1.5))
-                    .offset(x: 6, y: -4)
+                .frame(width: Self.size.width, height: Self.size.width)
             }
-        }
-        .shadow(color: .black.opacity(0.24), radius: 5, y: 2.5)
-        .contentShape(Rectangle())
+            .overlay(alignment: .topTrailing) {
+                if count > 1 && !showsCount {
+                    badge(count).offset(x: 5, y: -5)
+                }
+            }
+            .shadow(color: .black.opacity(0.2), radius: 4, y: 3)
+            .contentShape(Rectangle())
+    }
+
+    private func badge(_ number: Int) -> some View {
+        Text("\(number)")
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 4)
+            .frame(minWidth: 18, minHeight: 18)
+            .background(Color.turtlePinNavy, in: Capsule())
+            .overlay(Capsule().stroke(.white, lineWidth: 1.5))
     }
 }
 

@@ -23,7 +23,40 @@ struct TokenPair: Codable {
     }
 }
 
-enum UserRole: String, Decodable { case owner, ranger }
+enum AdaPenyuLinks {
+    static let officialWebsiteURL = URL(string: "https://www.adapenyu.com")!
+    static let officialWebsiteDisplay = "adapenyu.com"
+}
+
+enum UserRole: String, Decodable, Equatable {
+    case owner
+    case ranger
+    case admin
+
+    var isAdmin: Bool {
+        self == .admin || self == .owner
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        switch raw {
+        case "owner":
+            self = .owner
+        case "ranger":
+            self = .ranger
+        case "admin", "superadmin", "super_admin":
+            self = .admin
+        default:
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unsupported user role: \(raw)"
+            )
+        }
+    }
+}
 
 struct AppUser {
     let id: UUID
@@ -32,6 +65,8 @@ struct AppUser {
     let role: UserRole
     let organisationID: UUID?
     let organisationName: String
+
+    var isAdmin: Bool { role.isAdmin }
 }
 
 struct AuthSession { let user: AppUser }
@@ -68,8 +103,17 @@ struct OrganizationDTO: Decodable {
 
 enum CurrentAccountPolicy {
     static func session(account: AccountDTO, organization: OrganizationDTO) throws -> AuthSession {
+        let roleMatchesOwner: Bool
+        switch account.role {
+        case .owner:
+            roleMatchesOwner = (organization.ownerUserID == account.id)
+        case .ranger:
+            roleMatchesOwner = (organization.ownerUserID != account.id)
+        case .admin:
+            roleMatchesOwner = true
+        }
         guard account.isSelf, account.status == "active", account.organizationID == organization.id,
-              (account.role == .owner) == (organization.ownerUserID == account.id) else {
+              roleMatchesOwner else {
             throw AuthError.custom("The server returned an inconsistent account context.")
         }
         return AuthSession(user: AppUser(id: account.id, email: account.email, displayName: account.fullName,

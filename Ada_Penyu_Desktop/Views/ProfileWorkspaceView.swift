@@ -251,11 +251,16 @@ private struct SightingDetailsView: View {
     }
 
     private var assessment: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        let records = detail?.logs.filter { $0.isBodyConditionRecord && $0.sourceSightingID == sighting.id } ?? []
+        return VStack(alignment: .leading, spacing: 22) {
             SectionTitle("Body condition at this sighting")
             if let condition = sighting.condition { ConditionPill(condition: condition) }
-            else { Text("Not recorded").font(.system(size: 18)) }
-            Text("A missing assessment does not indicate recovery.").font(.system(size: 12)).foregroundStyle(AdaColors.secondaryInk)
+            if records.isEmpty, sighting.condition == nil {
+                Text("Not recorded").font(.system(size: 18))
+            }
+            ForEach(records) { record in
+                fact(record.bodyRegionName ?? "Body spot", record.status)
+            }
         }.frame(maxWidth: .infinity, minHeight: 165, alignment: .topLeading).adaCard(padding: 22)
     }
 
