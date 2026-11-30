@@ -252,6 +252,8 @@ struct TurtleBodySpot: Hashable {
     let surface: TurtleBodySurface
     let x: Double
     let y: Double
+    var condition: String? = nil
+    var commensal: String? = nil
 }
 
 struct TurtleLogSummary: Identifiable, Hashable {
@@ -271,6 +273,7 @@ struct TurtleLogSummary: Identifiable, Hashable {
     /// Authenticated photo URLs for this row. Empty for sightings that have
     /// no evidence attached, and for markings that neither own nor inherit any.
     let photoPaths: [String]
+    let observedAt: Date?
     var isBodyConditionRecord: Bool { bodyPart != nil }
     var bodyRegionName: String? {
         guard let bodyPart else { return nil }
@@ -293,7 +296,8 @@ struct TurtleLogSummary: Identifiable, Hashable {
         bodySpot: TurtleBodySpot? = nil,
         markingSeverity: String? = nil,
         sourceSightingID: String? = nil,
-        photoPaths: [String] = []
+        photoPaths: [String] = [],
+        observedAt: Date? = nil
     ) {
         self.id = id
         self.date = date
@@ -307,6 +311,7 @@ struct TurtleLogSummary: Identifiable, Hashable {
         self.markingSeverity = markingSeverity
         self.sourceSightingID = sourceSightingID
         self.photoPaths = photoPaths
+        self.observedAt = observedAt
     }
 }
 

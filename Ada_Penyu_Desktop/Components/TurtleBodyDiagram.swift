@@ -201,67 +201,172 @@ private struct BodyPartShape: Shape {
 }
 
 // MARK: - Diagram
-/// The iOS illustration geometry, colored with the Mac's recorded conditions.
-struct TurtleBodyDiagram: View {
-    let highlights: [TurtleBodyPart: TurtleCondition]
-    var surface: TurtleBodySurface = .top
-    var spots: [TurtleLogSummary] = []
 
-    private static let neutralTint = AdaColors.tertiaryInk.opacity(0.55)
+struct TurtleBodyDiagram: View {
+    let surface: TurtleBodySurface
+    let findings: [BodyConditionFinding]
+    let focusedPart: TurtleBodyPart?
+    var onFocus: ((TurtleBodyPart) -> Void)? = nil
+
+    private static let neutralTint = Color(red: 217 / 255, green: 221 / 255, blue: 225 / 255)
 
     var body: some View {
         GeometryReader { proxy in
             let canvas = TurtleBodyArtwork.canvas
             let scale = min(proxy.size.width / canvas.width, proxy.size.height / canvas.height)
-            let xInset = (proxy.size.width - canvas.width * scale) / 2
-            let yInset = (proxy.size.height - canvas.height * scale) / 2
+            let origin = CGPoint(
+                x: (proxy.size.width - canvas.width * scale) / 2,
+                y: (proxy.size.height - canvas.height * scale) / 2
+            )
 
-            ZStack(alignment: .topLeading) {
-                Color.clear
+            ZStack {
                 ForEach(TurtleBodyArtwork.parts, id: \.part) { art in
-                    let part = anatomicalPart(for: art.part)
-                    let condition = highlights[part]
-                    Image(art.part.imageName)
-                        .renderingMode(.template)
-                        .resizable()
-                        .foregroundStyle(condition?.tint ?? Self.neutralTint)
-                        .overlay {
-                            BodyPartShape(art: art)
-                                .stroke(Color.white.opacity(0.72), lineWidth: max(0.7, scale * 1.1))
-                        }
-                        .frame(width: art.frame.width * scale, height: art.frame.height * scale)
-                        .position(x: xInset + art.frame.midX * scale, y: yInset + art.frame.midY * scale)
-                        .accessibilityLabel("\(part.displayName)\(condition.map { ": \($0.rawValue)" } ?? "")")
-                }
-                ForEach(spots) { log in
-                    if let spot = log.bodySpot, spot.surface == surface {
-                        let bounds = TurtleBodyArtwork.artworkBounds
-                        Circle()
-                            .fill((log.condition ?? .unknown).tint)
-                            .overlay { Circle().strokeBorder(.white, lineWidth: 1.5) }
-                            .frame(width: 12, height: 12)
-                            .position(
-                                x: xInset + (bounds.minX + bounds.width * spot.x) * scale,
-                                y: yInset + (bounds.minY + bounds.height * spot.y) * scale
-                            )
-                            .accessibilityLabel("\(log.bodyRegionName ?? "Body spot"), \(log.status)")
+                    let part = art.part.conditionPart(on: surface)
+                    let shape = BodyPartShape(art: art)
+                    target(part: part, label: part.conditionRegionLabel(on: surface)) {
+                        shape.fill(focusedPart == part ? Color(red: 0.75, green: 0.81, blue: 0.87) : Self.neutralTint)
+                            .overlay {
+                                if part == .carapace {
+                                    TurtleShellPattern(surface: surface)
+                                        .stroke(AdaColors.navy.opacity(0.19), lineWidth: 1)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .contentShape(shape)
                     }
+                    .frame(width: art.frame.width * scale, height: art.frame.height * scale)
+                    .position(framePoint(art.frame.center, origin: origin, scale: scale))
+                }
+                ForEach(findings) { finding in
+                    target(
+                        part: finding.part,
+                        label: "Spot \(finding.number), \(finding.classification), \(finding.region)"
+                    ) {
+                        BodyFindingBadge(finding: finding, size: 24)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Circle())
+                    }
+                    .position(framePoint(point(for: finding), origin: origin, scale: scale))
                 }
             }
         }
-        .aspectRatio(1, contentMode: .fit)
-        .frame(maxWidth: 230)
         .frame(maxWidth: .infinity)
     }
 
-    private func anatomicalPart(for drawnPart: TurtleBodyPart) -> TurtleBodyPart {
-        guard surface == .bottom else { return drawnPart }
-        switch drawnPart {
+    @ViewBuilder
+    private func target<Content: View>(
+        part: TurtleBodyPart, label: String, @ViewBuilder content: () -> Content
+    ) -> some View {
+        if let onFocus {
+            Button { onFocus(part) } label: { content() }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(focusedPart == part ? .isSelected : [])
+        } else {
+            content()
+        }
+    }
+
+    private func point(for finding: BodyConditionFinding) -> CGPoint {
+        if let spot = finding.log.bodySpot {
+            let bounds = TurtleBodyArtwork.artworkBounds
+            return CGPoint(x: bounds.minX + spot.x * bounds.width, y: bounds.minY + spot.y * bounds.height)
+        }
+        return TurtleBodyArtwork.parts.first { $0.part.conditionPart(on: surface) == finding.part }?.frame.center
+            ?? TurtleBodyArtwork.artworkBounds.center
+    }
+
+    private func framePoint(_ point: CGPoint, origin: CGPoint, scale: CGFloat) -> CGPoint {
+        CGPoint(x: origin.x + point.x * scale, y: origin.y + point.y * scale)
+    }
+}
+
+extension TurtleBodyPart {
+    fileprivate func conditionPart(on surface: TurtleBodySurface) -> Self {
+        guard surface == .bottom else { return self }
+        switch self {
         case .flipperLeft: return .flipperRight
         case .flipperRight: return .flipperLeft
         case .footLeft: return .footRight
         case .footRight: return .footLeft
-        default: return drawnPart
+        default: return self
+        }
+    }
+
+    func conditionRegionLabel(on surface: TurtleBodySurface) -> String {
+        switch self {
+        case .carapace: surface == .top ? "Carapace" : "Plastron"
+        case .flipperLeft: "Left front flipper"
+        case .flipperRight: "Right front flipper"
+        case .footLeft: "Left rear flipper"
+        case .footRight: "Right rear flipper"
+        case .head, .tail: displayName
+        }
+    }
+}
+
+private extension CGRect {
+    var center: CGPoint { CGPoint(x: midX, y: midY) }
+}
+
+// The same scute linework used on the iOS top and bottom illustrations.
+private struct TurtleShellPattern: Shape {
+    let surface: TurtleBodySurface
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        switch surface {
+        case .top:
+            let width = rect.width * 0.32
+            let height = rect.height * 0.22
+            let top = rect.midY - height * 1.5
+            for row in 0..<3 {
+                let cell = CGRect(x: rect.midX - width / 2, y: top + CGFloat(row) * height, width: width, height: height)
+                path.move(to: CGPoint(x: cell.midX, y: cell.minY))
+                path.addLine(to: CGPoint(x: cell.maxX, y: cell.minY + height * 0.25))
+                path.addLine(to: CGPoint(x: cell.maxX, y: cell.maxY - height * 0.25))
+                path.addLine(to: CGPoint(x: cell.midX, y: cell.maxY))
+                path.addLine(to: CGPoint(x: cell.minX, y: cell.maxY - height * 0.25))
+                path.addLine(to: CGPoint(x: cell.minX, y: cell.minY + height * 0.25))
+                path.closeSubpath()
+            }
+        case .bottom:
+            let plate = rect.insetBy(dx: rect.width * 0.14, dy: rect.height * 0.1)
+            path.addRoundedRect(in: plate, cornerSize: CGSize(width: plate.width * 0.4, height: plate.height * 0.3))
+            path.move(to: CGPoint(x: plate.midX, y: plate.minY))
+            path.addLine(to: CGPoint(x: plate.midX, y: plate.maxY))
+            for fraction in [0.3, 0.5, 0.7] {
+                let y = plate.minY + plate.height * fraction
+                path.move(to: CGPoint(x: plate.minX + plate.width * 0.04, y: y))
+                path.addLine(to: CGPoint(x: plate.maxX - plate.width * 0.04, y: y))
+            }
+        }
+        return path
+    }
+}
+
+struct BodyFindingBadge: View {
+    let finding: BodyConditionFinding
+    let size: CGFloat
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Text(String(finding.number))
+                .font(.system(size: size * 0.47, weight: .semibold))
+                .monospacedDigit()
+                .minimumScaleFactor(0.7)
+                .foregroundStyle(finding.badgeInk)
+                .frame(width: size, height: size)
+                .background(finding.tint, in: Circle())
+                .overlay { Circle().strokeBorder(.white, lineWidth: 1.5) }
+                .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+            if let tint = finding.attachmentTint {
+                Circle()
+                    .fill(tint)
+                    .frame(width: size * 0.36, height: size * 0.36)
+                    .overlay { Circle().strokeBorder(.white, lineWidth: 1.25) }
+                    .offset(x: 2, y: -2)
+            }
         }
     }
 }

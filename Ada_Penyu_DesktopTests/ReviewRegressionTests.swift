@@ -91,7 +91,7 @@ final class ReviewRegressionTests: XCTestCase {
         XCTAssertEqual(plastron.status, "Injured · Barnacle")
         XCTAssertEqual(plastron.markingCondition, .injured)
         XCTAssertEqual(plastron.notes, "Healing edge")
-        XCTAssertEqual(plastron.bodySpot, TurtleBodySpot(surface: .bottom, x: 0.4, y: 0.65))
+        XCTAssertEqual(plastron.bodySpot, TurtleBodySpot(surface: .bottom, x: 0.4, y: 0.65, condition: "injured", commensal: "barnacle"))
         XCTAssertEqual(plastron.photoPaths, ["https://cdn.example/spot.jpg"])
         XCTAssertEqual(plastron.sourceSightingID, logs.first?.id)
         let flipper = try XCTUnwrap(records.first { $0.bodyPart == .flipperLeft })
@@ -99,6 +99,27 @@ final class ReviewRegressionTests: XCTestCase {
         XCTAssertNil(flipper.markingCondition)
         XCTAssertTrue(flipper.photoPaths.isEmpty)
         XCTAssertEqual(records.first { $0.bodyPart == .tail }?.photoPaths, ["/face"])
+
+        let findings = BodyConditionFinding.history(from: logs)
+        XCTAssertEqual(findings.map(\.number), [1, 2, 3])
+        XCTAssertEqual(BodyConditionFinding.visible(findings, scope: .kinds([.barnacle])).map(\.id), [plastron.id])
+        XCTAssertEqual(BodyConditionFinding.visible(findings, scope: .kinds([.injury])).map(\.id), [plastron.id])
+        XCTAssertEqual(BodyConditionFinding.visible(findings, scope: .kinds([.algae])).map(\.id), [flipper.id])
+    }
+
+    func testBodyConditionHistoryKeepsSeparateSightingsOnTheSameDay() {
+        func finding(_ id: String, parent: String, time: TimeInterval) -> TurtleLogSummary {
+            TurtleLogSummary(id: id, date: "01 Feb 2026", location: "Reef", status: "Scar",
+                condition: .scarred, notes: nil, coordinate: nil, bodyPart: .tail,
+                sourceSightingID: parent, observedAt: Date(timeIntervalSince1970: time))
+        }
+        let history = BodyConditionFinding.history(from: [
+            finding("old", parent: "earlier", time: 1_769_904_000),
+            finding("new", parent: "later", time: 1_769_907_600),
+            finding("another", parent: "later", time: 1_769_907_600)
+        ])
+        XCTAssertEqual(BodyConditionFinding.visible(history, scope: .latestSighting).map(\.id), ["new", "another"])
+        XCTAssertEqual(BodyConditionFinding.visible(history, scope: .allSightings).map(\.id), ["new", "another", "old"])
     }
 
     func testBodyMarkingRetainsItsParentSightingLink() throws {

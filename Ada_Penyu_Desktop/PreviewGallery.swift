@@ -78,6 +78,7 @@ enum PreviewFixtures {
                 notes: "Fresh fishing-line abrasion along trailing edge; swimming normally.",
                 coordinate: target.coordinate,
                 bodyPart: .flipperRight,
+                bodySpot: .init(surface: .top, x: 0.82, y: 0.33, condition: "injured", commensal: "barnacle"),
                 markingSeverity: "Moderate",
                 sourceSightingID: primarySightingID,
                 photoPaths: Array(photoPaths.prefix(1))

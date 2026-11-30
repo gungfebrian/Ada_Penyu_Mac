@@ -137,18 +137,21 @@ struct V2Sighting: Decodable {
         let encounter = TurtleLogSummary(id: id.uuidString, date: date, location: location.name,
             status: event.type.replacingOccurrences(of: "_", with: " ").capitalized,
             condition: TurtleCondition(apiValue: condition?.status), notes: notes, coordinate: location.coordinate,
-            sourceSightingID: id.uuidString, photoPaths: allPhotoPaths)
+            sourceSightingID: id.uuidString, photoPaths: allPhotoPaths, observedAt: observedAt)
         let parts: [String: TurtleBodyPart] = ["head": .head, "carapace": .carapace, "plastron": .carapace,
             "front_flipper_left": .flipperLeft, "front_flipper_right": .flipperRight,
             "rear_flipper_left": .footLeft, "rear_flipper_right": .footRight, "tail": .tail]
         let spotLogs = bodySpots.compactMap { spot -> TurtleLogSummary? in
             guard let part = parts[spot.region], let surface = TurtleBodySurface(rawValue: spot.surface) else { return nil }
-            let position = TurtleBodySpot(surface: surface, x: min(max(spot.x, 0), 1), y: min(max(spot.y, 0), 1))
+            let position = TurtleBodySpot(
+                surface: surface, x: min(max(spot.x, 0), 1), y: min(max(spot.y, 0), 1),
+                condition: spot.condition, commensal: spot.commensal
+            )
             let attached = photos.filter { $0.bodySpotId == spot.id }.map(\.fetchPath).filter { !$0.isEmpty }
             return TurtleLogSummary(id: spot.id.uuidString, date: date, location: location.name,
                 status: spot.kindLabel, condition: spot.healthCondition, notes: spot.notes,
                 coordinate: location.coordinate, bodyPart: part, bodySpot: position,
-                sourceSightingID: id.uuidString, photoPaths: attached)
+                sourceSightingID: id.uuidString, photoPaths: attached, observedAt: observedAt)
         }
         let spotIDs = Set(spotLogs.map(\.id))
         let untagged = photos.filter { $0.markingId == nil && $0.bodySpotId == nil }
@@ -163,7 +166,7 @@ struct V2Sighting: Decodable {
                 condition: TurtleCondition(markingKind: marking.kind), notes: marking.notes,
                 coordinate: location.coordinate, bodyPart: part, markingSeverity: marking.severity,
                 sourceSightingID: id.uuidString,
-                photoPaths: tagged.isEmpty ? untagged : tagged)
+                photoPaths: tagged.isEmpty ? untagged : tagged, observedAt: observedAt)
         }
         return [encounter] + spotLogs + legacyLogs
     }
