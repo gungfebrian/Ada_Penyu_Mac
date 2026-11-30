@@ -241,6 +241,21 @@ struct TurtleMeasurement: Identifiable, Hashable {
     let weight: Double?
 }
 
+enum TurtleBodySurface: String, CaseIterable, Hashable {
+    case top
+    case bottom
+
+    var title: String { rawValue.capitalized }
+}
+
+struct TurtleBodySpot: Hashable {
+    let surface: TurtleBodySurface
+    let x: Double
+    let y: Double
+    var condition: String? = nil
+    var commensal: String? = nil
+}
+
 struct TurtleLogSummary: Identifiable, Hashable {
     let id: String
     let date: String
@@ -252,12 +267,22 @@ struct TurtleLogSummary: Identifiable, Hashable {
     /// Only populated for body-condition records. `nil` for regular sighting
     /// entries. The Body Condition tab filters on this.
     let bodyPart: TurtleBodyPart?
+    let bodySpot: TurtleBodySpot?
     let markingSeverity: String?
     let sourceSightingID: String?
     /// Authenticated photo URLs for this row. Empty for sightings that have
     /// no evidence attached, and for markings that neither own nor inherit any.
     let photoPaths: [String]
+    let observedAt: Date?
     var isBodyConditionRecord: Bool { bodyPart != nil }
+    var bodyRegionName: String? {
+        guard let bodyPart else { return nil }
+        guard let bodySpot else { return bodyPart.displayName }
+        let region = bodyPart == .carapace
+            ? (bodySpot.surface == .bottom ? "Plastron" : "Carapace")
+            : bodyPart.displayName
+        return "\(region) · \(bodySpot.surface.title)"
+    }
 
     init(
         id: String,
@@ -268,9 +293,11 @@ struct TurtleLogSummary: Identifiable, Hashable {
         notes: String?,
         coordinate: TurtleCoordinate?,
         bodyPart: TurtleBodyPart? = nil,
+        bodySpot: TurtleBodySpot? = nil,
         markingSeverity: String? = nil,
         sourceSightingID: String? = nil,
-        photoPaths: [String] = []
+        photoPaths: [String] = [],
+        observedAt: Date? = nil
     ) {
         self.id = id
         self.date = date
@@ -280,9 +307,11 @@ struct TurtleLogSummary: Identifiable, Hashable {
         self.notes = notes
         self.coordinate = coordinate
         self.bodyPart = bodyPart
+        self.bodySpot = bodySpot
         self.markingSeverity = markingSeverity
         self.sourceSightingID = sourceSightingID
         self.photoPaths = photoPaths
+        self.observedAt = observedAt
     }
 }
 
@@ -1273,6 +1302,11 @@ final class DemoTurtleRepository: TurtleRepository {
     private var sightings: [Sighting]
     private var favoriteIDs: Set<String>
     private var uploadedPhotos: [String: Data] = [:]
+    private var parsedDateCache: [String: Date] = [:]
+    private var monthKeyCache: [String: String] = [:]
+    private lazy var cachedReferenceLatestDate: Date = {
+        sightings.compactMap { parsedDate(for: $0.date) }.max() ?? Date()
+    }()
 
     var fullCatalogForAnalytics: [Turtle] {
         turtles.map(withFavorite)
@@ -1297,6 +1331,15 @@ final class DemoTurtleRepository: TurtleRepository {
         }
     }
 
+    private func parsedDate(for displayDate: String) -> Date? {
+        if let cached = parsedDateCache[displayDate] {
+            return cached == .distantPast ? nil : cached
+        }
+        let parsed = APIFormatters.display.date(from: displayDate)
+        parsedDateCache[displayDate] = parsed ?? .distantPast
+        return parsed
+    }
+
     func listIndividuals(query: IndividualQuery) async throws -> Page<Turtle> {
         var results = turtles.filter { turtle in
             let searchMatches = query.search.map { value in
@@ -1311,12 +1354,8 @@ final class DemoTurtleRepository: TurtleRepository {
             return searchMatches && speciesMatches && conditionMatches
         }
         if query.sort == .lastSeenDescending {
-            let formatter = APIFormatters.display
-            results.sort { lhs, rhs in
-                let lhsDate = formatter.date(from: lhs.lastSeen) ?? .distantPast
-                let rhsDate = formatter.date(from: rhs.lastSeen) ?? .distantPast
-                return lhsDate > rhsDate
-            }
+            let keyed = results.map { ($0, parsedDate(for: $0.lastSeen) ?? .distantPast) }
+            results = keyed.sorted { $0.1 > $1.1 }.map(\.0)
         } else {
             results.sort { $0.displayName < $1.displayName }
         }
@@ -1353,20 +1392,27 @@ final class DemoTurtleRepository: TurtleRepository {
                 newIndividuals: newIndividualCounts[key] ?? 0
             )
         }
+        var speciesStats: [TurtleSpecies: (individuals: Int, sightings: Int)] = [:]
+        for turtle in turtles where turtle.species != .unknown {
+            var current = speciesStats[turtle.species] ?? (0, 0)
+            current.individuals += 1
+            current.sightings += turtle.sightings
+            speciesStats[turtle.species] = current
+        }
         let species = TurtleSpecies.allCases.filter { $0 != .unknown }.map { species in
-            SpeciesSummary(
+            let stats = speciesStats[species] ?? (0, 0)
+            return SpeciesSummary(
                 id: species.apiValue,
                 species: species,
-                individuals: turtles.filter { $0.species == species }.count,
-                sightings: turtles.filter { $0.species == species }.reduce(0) { $0 + $1.sightings }
+                individuals: stats.individuals,
+                sightings: stats.sightings
             )
         }
         return DashboardSnapshot(months: months, species: species)
     }
 
     private var referenceLatestDate: Date {
-        let formatter = APIFormatters.display
-        return sightings.compactMap { formatter.date(from: $0.date) }.max() ?? Date()
+        cachedReferenceLatestDate
     }
 
     private func cutoffDate(for period: MapPeriod, reference: Date) -> Date? {
@@ -1391,13 +1437,12 @@ final class DemoTurtleRepository: TurtleRepository {
     }
 
     func mapSightings(query: MapQuery) async throws -> [Sighting] {
-        let formatter = APIFormatters.display
         let cutoff = cutoffDate(for: query.period, reference: referenceLatestDate)
         return sightings.filter { sighting in
             let matchesSpecies = query.species == nil || query.species == sighting.species
             let matchesCondition = query.condition == nil || query.condition == sighting.condition
             let matchesPeriod: Bool
-            if let cutoff, let sightingDate = formatter.date(from: sighting.date) {
+            if let cutoff, let sightingDate = parsedDate(for: sighting.date) {
                 matchesPeriod = sightingDate >= cutoff
             } else {
                 matchesPeriod = true
@@ -1408,11 +1453,10 @@ final class DemoTurtleRepository: TurtleRepository {
 
     func detail(for turtle: Turtle) async throws -> TurtleDetailData {
         let resolvedTurtle = turtles.first(where: { $0.id == turtle.id }) ?? turtle
-        let formatter = APIFormatters.display
         let turtleSightings = sightings
             .filter { $0.turtleID == resolvedTurtle.id }
             .sorted {
-                (formatter.date(from: $0.date) ?? .distantPast) > (formatter.date(from: $1.date) ?? .distantPast)
+                (parsedDate(for: $0.date) ?? .distantPast) > (parsedDate(for: $1.date) ?? .distantPast)
             }
 
         let sightingLogs: [TurtleLogSummary] = turtleSightings.enumerated().map { idx, sighting in
@@ -1936,29 +1980,140 @@ final class DemoTurtleRepository: TurtleRepository {
     }
 
     private func monthKey(for displayDate: String) -> String {
-        guard let date = APIFormatters.display.date(from: displayDate) else { return "unknown" }
+        if let cached = monthKeyCache[displayDate] {
+            return cached
+        }
+        guard let date = parsedDate(for: displayDate) else {
+            monthKeyCache[displayDate] = "unknown"
+            return "unknown"
+        }
         let components = Calendar.current.dateComponents([.year, .month], from: date)
-        return String(format: "%04d-%02d", components.year ?? 0, components.month ?? 0)
+        let key = String(format: "%04d-%02d", components.year ?? 0, components.month ?? 0)
+        monthKeyCache[displayDate] = key
+        return key
     }
 }
 
 enum DemoFixtures {
-    static let turtles: [Turtle] = [
-        Turtle(id: "Turtle #001", species: .hawksbill, location: "Kuta Beach", lastSeen: "17 Aug 2026", sightings: 5, condition: .injured, firstRecorded: "01 Mar 2026", isFavorite: false, coordinate: TurtleCoordinate(latitude: -8.7180, longitude: 115.1690), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000001"), leftPhotoURL: "Amina1_L.jpg", rightPhotoURL: "Amina1_R.jpg", name: "Amina", profileCode: "000001"),
-        Turtle(id: "Turtle #002", species: .green, location: "Nusa Dua reef", lastSeen: "12 Aug 2026", sightings: 8, condition: .healthy, firstRecorded: "12 Apr 2026", isFavorite: false, coordinate: TurtleCoordinate(latitude: -8.7960, longitude: 115.2280), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000002"), leftPhotoURL: "Aikane1_L.jpg", rightPhotoURL: "Zizo1_R.jpg", name: "Aikane", profileCode: "000002"),
-        Turtle(id: "Turtle #003", species: .oliveRidley, location: "Serangan Island", lastSeen: "09 Aug 2026", sightings: 4, condition: .scarred, firstRecorded: "21 Apr 2026", isFavorite: false, coordinate: TurtleCoordinate(latitude: -8.7240, longitude: 115.2500), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000003"), leftPhotoURL: "Ghost1_L.jpg", rightPhotoURL: "Amina2_R.jpg", name: "Ghost", profileCode: "000003"),
-        Turtle(id: "Turtle #004", species: .green, location: "Sanur flats", lastSeen: "02 Aug 2026", sightings: 3, condition: .scarred, firstRecorded: "07 May 2026", isFavorite: true, coordinate: TurtleCoordinate(latitude: -8.6870, longitude: 115.2620), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000004"), leftPhotoURL: "Hoku1_L.jpg", rightPhotoURL: "Zizo2_R.jpg", name: "Hoku", profileCode: "000004"),
-        Turtle(id: "Turtle #005", species: .leatherback, location: "Pantai Timur", lastSeen: "28 Jul 2026", sightings: 1, condition: .healthy, firstRecorded: "16 Jun 2026", isFavorite: true, coordinate: TurtleCoordinate(latitude: -8.7800, longitude: 115.2500), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000005"), leftPhotoURL: "Amina2_L.jpg", rightPhotoURL: nil, name: "Zizo", profileCode: "000005"),
-        Turtle(id: "Turtle #006", species: .loggerhead, location: "Jimbaran Bay", lastSeen: "24 Jul 2026", sightings: 6, condition: .healthy, firstRecorded: "18 Feb 2026", isFavorite: false, coordinate: TurtleCoordinate(latitude: -8.7850, longitude: 115.1580), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000006"), leftPhotoURL: nil, rightPhotoURL: "Zizo1_R.jpg", name: "Koa", profileCode: "000006"),
-        Turtle(id: "Turtle #007", species: .hawksbill, location: "Legian Beach", lastSeen: "19 Jul 2026", sightings: 7, condition: .injured, firstRecorded: "02 Jan 2026", isFavorite: false, coordinate: TurtleCoordinate(latitude: -8.7040, longitude: 115.1660), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000007"), leftPhotoURL: "Ghost2_L.jpg", rightPhotoURL: "Amina2_R.jpg", name: "Nalu", profileCode: "000007"),
-        Turtle(id: "Turtle #008", species: .green, location: "Tuban Beach", lastSeen: "12 Jul 2026", sightings: 9, condition: .healthy, firstRecorded: "11 Jan 2026", isFavorite: false, coordinate: TurtleCoordinate(latitude: -8.7360, longitude: 115.1670), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000008"), leftPhotoURL: "Hoku2_L.jpg", rightPhotoURL: "Zizo2_R.jpg", name: "Moana", profileCode: "000008"),
+    struct BaliCoastalStation {
+        let site: String
+        let lat: Double
+        let lon: Double
+        let extraTurtles: Int
+        let offshoreLatBias: Double
+        let offshoreLonBias: Double
+        let primarySpecies: TurtleSpecies
+        let secondarySpecies: TurtleSpecies
+    }
+
+    /// 46 authentic coastal reef & beach stations ringing every side of Bali + Nusa Islands (zero inland mountain points).
+    static let baliCoastalStations: [BaliCoastalStation] = [
+        // South & Bukit Peninsula (High-density showcase along Bukit, Nusa Dua & Benoa)
+        .init(site: "Uluwatu Cliffs, Bali", lat: -8.8295, lon: 115.0835, extraTurtles: 12, offshoreLatBias: -0.008, offshoreLonBias: -0.008, primarySpecies: .hawksbill, secondarySpecies: .green),
+        .init(site: "Bingin & Padang-Padang Reef, Bali", lat: -8.8050, lon: 115.1110, extraTurtles: 9, offshoreLatBias: -0.006, offshoreLonBias: -0.007, primarySpecies: .hawksbill, secondarySpecies: .green),
+        .init(site: "Melasti & Ungasan Coast, Bali", lat: -8.8485, lon: 115.1585, extraTurtles: 8, offshoreLatBias: -0.008, offshoreLonBias: 0.000, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Pandawa Reef, Bali", lat: -8.8465, lon: 115.1920, extraTurtles: 11, offshoreLatBias: -0.008, offshoreLonBias: 0.004, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Geger & Nusa Dua South Reef, Bali", lat: -8.8180, lon: 115.2260, extraTurtles: 14, offshoreLatBias: -0.004, offshoreLonBias: 0.008, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Nusa Dua Outer Reef, Bali", lat: -8.7920, lon: 115.2380, extraTurtles: 16, offshoreLatBias: -0.002, offshoreLonBias: 0.009, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Tanjung Benoa Channel, Bali", lat: -8.7560, lon: 115.2320, extraTurtles: 14, offshoreLatBias: 0.000, offshoreLonBias: 0.008, primarySpecies: .green, secondarySpecies: .oliveRidley),
+
+        // Southwest Coast (Jimbaran -> Kuta -> Seminyak -> Canggu -> Tanah Lot)
+        .init(site: "Jimbaran Bay, Bali", lat: -8.7820, lon: 115.1590, extraTurtles: 10, offshoreLatBias: 0.000, offshoreLonBias: -0.008, primarySpecies: .loggerhead, secondarySpecies: .green),
+        .init(site: "Kuta & Tuban Reef, Bali", lat: -8.7260, lon: 115.1620, extraTurtles: 18, offshoreLatBias: 0.000, offshoreLonBias: -0.009, primarySpecies: .oliveRidley, secondarySpecies: .hawksbill),
+        .init(site: "Legian & Seminyak Reef, Bali", lat: -8.6900, lon: 115.1520, extraTurtles: 12, offshoreLatBias: -0.003, offshoreLonBias: -0.008, primarySpecies: .oliveRidley, secondarySpecies: .green),
+        .init(site: "Canggu & Berawa Coast, Bali", lat: -8.6620, lon: 115.1250, extraTurtles: 11, offshoreLatBias: -0.005, offshoreLonBias: -0.008, primarySpecies: .oliveRidley, secondarySpecies: .hawksbill),
+        .init(site: "Pererenan & Seseh Coast, Bali", lat: -8.6450, lon: 115.1050, extraTurtles: 7, offshoreLatBias: -0.006, offshoreLonBias: -0.006, primarySpecies: .green, secondarySpecies: .oliveRidley),
+        .init(site: "Tanah Lot Coast, Bali", lat: -8.6225, lon: 115.0825, extraTurtles: 9, offshoreLatBias: -0.006, offshoreLonBias: -0.007, primarySpecies: .green, secondarySpecies: .hawksbill),
+
+        // West Bali Coast
+        .init(site: "Kedungu & Kelating Shore, West Bali", lat: -8.5840, lon: 115.0410, extraTurtles: 3, offshoreLatBias: -0.006, offshoreLonBias: -0.006, primarySpecies: .oliveRidley, secondarySpecies: .green),
+        .init(site: "Soka Beach, West Bali", lat: -8.5320, lon: 114.9940, extraTurtles: 2, offshoreLatBias: -0.006, offshoreLonBias: -0.005, primarySpecies: .oliveRidley, secondarySpecies: .hawksbill),
+        .init(site: "Balian Reef, West Bali", lat: -8.4995, lon: 114.9610, extraTurtles: 4, offshoreLatBias: -0.006, offshoreLonBias: -0.005, primarySpecies: .hawksbill, secondarySpecies: .oliveRidley),
+        .init(site: "Pekutatan Coast, West Bali", lat: -8.4450, lon: 114.8760, extraTurtles: 2, offshoreLatBias: -0.006, offshoreLonBias: -0.004, primarySpecies: .oliveRidley, secondarySpecies: .green),
+        .init(site: "Medewi Coast, West Bali", lat: -8.4235, lon: 114.8050, extraTurtles: 4, offshoreLatBias: -0.006, offshoreLonBias: -0.004, primarySpecies: .oliveRidley, secondarySpecies: .hawksbill),
+        .init(site: "Yehembang Shore, West Bali", lat: -8.4140, lon: 114.7210, extraTurtles: 2, offshoreLatBias: -0.006, offshoreLonBias: -0.003, primarySpecies: .oliveRidley, secondarySpecies: .green),
+        .init(site: "Perancak Nesting Sanctuary, West Bali", lat: -8.4045, lon: 114.6220, extraTurtles: 7, offshoreLatBias: -0.007, offshoreLonBias: -0.005, primarySpecies: .oliveRidley, secondarySpecies: .green),
+        .init(site: "Pengambengan Coast, West Bali", lat: -8.3820, lon: 114.5720, extraTurtles: 3, offshoreLatBias: -0.005, offshoreLonBias: -0.006, primarySpecies: .oliveRidley, secondarySpecies: .hawksbill),
+        .init(site: "Cekik & Bali Strait, West Bali", lat: -8.2920, lon: 114.4820, extraTurtles: 2, offshoreLatBias: -0.004, offshoreLonBias: -0.006, primarySpecies: .green, secondarySpecies: .oliveRidley),
+        .init(site: "Gilimanuk Bay, West Bali", lat: -8.1650, lon: 114.4320, extraTurtles: 3, offshoreLatBias: 0.000, offshoreLonBias: -0.006, primarySpecies: .green, secondarySpecies: .hawksbill),
+
+        // North Bali Coast
+        .init(site: "Menjangan Marine Park, North Bali", lat: -8.0950, lon: 114.5160, extraTurtles: 7, offshoreLatBias: 0.006, offshoreLonBias: 0.000, primarySpecies: .hawksbill, secondarySpecies: .green),
+        .init(site: "Banyuwedang Bay, North Bali", lat: -8.1300, lon: 114.5850, extraTurtles: 3, offshoreLatBias: 0.006, offshoreLonBias: 0.000, primarySpecies: .hawksbill, secondarySpecies: .green),
+        .init(site: "Pemuteran Biorock Reef, North Bali", lat: -8.1380, lon: 114.6580, extraTurtles: 6, offshoreLatBias: 0.007, offshoreLonBias: 0.000, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Gerokgak Coast, North Bali", lat: -8.1760, lon: 114.7920, extraTurtles: 2, offshoreLatBias: 0.006, offshoreLonBias: 0.000, primarySpecies: .green, secondarySpecies: .oliveRidley),
+        .init(site: "Seririt Reef, North Bali", lat: -8.1820, lon: 114.9280, extraTurtles: 2, offshoreLatBias: 0.006, offshoreLonBias: 0.000, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Lovina Reef, North Bali", lat: -8.1510, lon: 115.0250, extraTurtles: 4, offshoreLatBias: 0.007, offshoreLonBias: -0.002, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Singaraja Coast, North Bali", lat: -8.1040, lon: 115.0950, extraTurtles: 3, offshoreLatBias: 0.006, offshoreLonBias: -0.002, primarySpecies: .green, secondarySpecies: .oliveRidley),
+        .init(site: "Sangsit & Air Sanih, North Bali", lat: -8.0750, lon: 115.2060, extraTurtles: 3, offshoreLatBias: 0.007, offshoreLonBias: 0.002, primarySpecies: .hawksbill, secondarySpecies: .green),
+        .init(site: "Tejakula Reef, North Bali", lat: -8.1260, lon: 115.3440, extraTurtles: 4, offshoreLatBias: 0.006, offshoreLonBias: 0.004, primarySpecies: .hawksbill, secondarySpecies: .green),
+        .init(site: "Sembiran & Tianyar, Northeast Bali", lat: -8.1740, lon: 115.4580, extraTurtles: 3, offshoreLatBias: 0.006, offshoreLonBias: 0.005, primarySpecies: .green, secondarySpecies: .hawksbill),
+
+        // East Bali Coast
+        .init(site: "Kubu Reef, East Bali", lat: -8.2340, lon: 115.5520, extraTurtles: 3, offshoreLatBias: 0.005, offshoreLonBias: 0.006, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Tulamben Drop-off, East Bali", lat: -8.2750, lon: 115.5980, extraTurtles: 6, offshoreLatBias: 0.004, offshoreLonBias: 0.007, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Amed & Jemeluk Bay, East Bali", lat: -8.3340, lon: 115.6560, extraTurtles: 7, offshoreLatBias: 0.003, offshoreLonBias: 0.007, primarySpecies: .hawksbill, secondarySpecies: .green),
+        .init(site: "Lipah & Seraya Coast, East Bali", lat: -8.4040, lon: 115.6960, extraTurtles: 3, offshoreLatBias: 0.000, offshoreLonBias: 0.007, primarySpecies: .hawksbill, secondarySpecies: .green),
+        .init(site: "Virgin Beach & Jasri, East Bali", lat: -8.4980, lon: 115.6160, extraTurtles: 4, offshoreLatBias: -0.004, offshoreLonBias: 0.006, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Candidasa & Gili Tepekong, East Bali", lat: -8.5220, lon: 115.5740, extraTurtles: 9, offshoreLatBias: -0.006, offshoreLonBias: 0.006, primarySpecies: .hawksbill, secondarySpecies: .green),
+        .init(site: "Padang Bai & Manggis Reef, East Bali", lat: -8.5340, lon: 115.5140, extraTurtles: 14, offshoreLatBias: -0.006, offshoreLonBias: 0.006, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Kusamba & Klungkung Shore, East Bali", lat: -8.5720, lon: 115.4260, extraTurtles: 7, offshoreLatBias: -0.007, offshoreLonBias: 0.005, primarySpecies: .oliveRidley, secondarySpecies: .green),
+        .init(site: "Lebih & Gianyar Coast, East Bali", lat: -8.6100, lon: 115.3560, extraTurtles: 8, offshoreLatBias: -0.007, offshoreLonBias: 0.005, primarySpecies: .oliveRidley, secondarySpecies: .green),
+        .init(site: "Ketewel Reef, Southeast Bali", lat: -8.6440, lon: 115.3040, extraTurtles: 10, offshoreLatBias: -0.005, offshoreLonBias: 0.007, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Sanur Outer Reef, Southeast Bali", lat: -8.6860, lon: 115.2720, extraTurtles: 20, offshoreLatBias: -0.003, offshoreLonBias: 0.009, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Serangan Sanctuary, Southeast Bali", lat: -8.7280, lon: 115.2520, extraTurtles: 24, offshoreLatBias: -0.004, offshoreLonBias: 0.008, primarySpecies: .oliveRidley, secondarySpecies: .green),
+
+        // Nusa Lembongan, Ceningan & Nusa Penida
+        .init(site: "Nusa Lembongan Mangrove & Reef, Bali", lat: -8.6720, lon: 115.4500, extraTurtles: 15, offshoreLatBias: 0.006, offshoreLonBias: -0.005, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Nusa Ceningan Channel, Bali", lat: -8.7020, lon: 115.4420, extraTurtles: 10, offshoreLatBias: -0.004, offshoreLonBias: -0.006, primarySpecies: .hawksbill, secondarySpecies: .green),
+        .init(site: "Crystal Bay, Nusa Penida", lat: -8.7160, lon: 115.4580, extraTurtles: 20, offshoreLatBias: 0.000, offshoreLonBias: -0.007, primarySpecies: .hawksbill, secondarySpecies: .green),
+        .init(site: "Toyapakeh & SD Point, Nusa Penida", lat: -8.6840, lon: 115.5180, extraTurtles: 14, offshoreLatBias: 0.007, offshoreLonBias: 0.000, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Suana & East Penida Wall, Nusa Penida", lat: -8.7280, lon: 115.6120, extraTurtles: 9, offshoreLatBias: 0.002, offshoreLonBias: 0.007, primarySpecies: .green, secondarySpecies: .hawksbill),
+        .init(site: "Atuh & Manta Point, Nusa Penida", lat: -8.7860, lon: 115.5450, extraTurtles: 16, offshoreLatBias: -0.008, offshoreLonBias: -0.004, primarySpecies: .loggerhead, secondarySpecies: .hawksbill),
+
+        // Clean outer-strait Blue Buffer Hexagons (2-4 turtles each) keeping the honeycomb tight without noisy scattered specks
+        .init(site: "Badung Strait West, Bali", lat: -8.7350, lon: 115.3200, extraTurtles: 3, offshoreLatBias: 0.000, offshoreLonBias: 0.003, primarySpecies: .oliveRidley, secondarySpecies: .green),
+        .init(site: "Badung Strait East, Bali", lat: -8.6980, lon: 115.3920, extraTurtles: 3, offshoreLatBias: 0.000, offshoreLonBias: 0.003, primarySpecies: .hawksbill, secondarySpecies: .green),
+        .init(site: "Outer Canggu Shelf, Bali", lat: -8.6780, lon: 115.0950, extraTurtles: 3, offshoreLatBias: -0.003, offshoreLonBias: -0.003, primarySpecies: .oliveRidley, secondarySpecies: .green),
+        .init(site: "Outer Jimbaran Drop, Bali", lat: -8.7680, lon: 115.1200, extraTurtles: 2, offshoreLatBias: -0.003, offshoreLonBias: -0.003, primarySpecies: .loggerhead, secondarySpecies: .green),
+        .init(site: "South Bukit Passage, Bali", lat: -8.8680, lon: 115.1950, extraTurtles: 2, offshoreLatBias: -0.003, offshoreLonBias: 0.002, primarySpecies: .green, secondarySpecies: .hawksbill),
     ]
 
-    static let sightings: [Sighting] = {
-        var result: [Sighting] = []
-        for (index, turtle) in turtles.enumerated() {
+    private static let baliBaselineDataset: (turtles: [Turtle], sightings: [Sighting]) = {
+        let canonical: [Turtle] = [
+            Turtle(id: "Turtle #001", species: .hawksbill, location: "Kuta Beach", lastSeen: "17 Aug 2026", sightings: 5, condition: .injured, firstRecorded: "01 Mar 2026", isFavorite: false, coordinate: TurtleCoordinate(latitude: -8.7180, longitude: 115.1690), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000001"), leftPhotoURL: "Amina1_L.jpg", rightPhotoURL: "Amina1_R.jpg", name: "Amina", profileCode: "000001"),
+            Turtle(id: "Turtle #002", species: .green, location: "Nusa Dua reef", lastSeen: "12 Aug 2026", sightings: 8, condition: .healthy, firstRecorded: "12 Apr 2026", isFavorite: false, coordinate: TurtleCoordinate(latitude: -8.7960, longitude: 115.2280), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000002"), leftPhotoURL: "Aikane1_L.jpg", rightPhotoURL: "Zizo1_R.jpg", name: "Aikane", profileCode: "000002"),
+            Turtle(id: "Turtle #003", species: .oliveRidley, location: "Serangan Island", lastSeen: "09 Aug 2026", sightings: 4, condition: .scarred, firstRecorded: "21 Apr 2026", isFavorite: false, coordinate: TurtleCoordinate(latitude: -8.7240, longitude: 115.2500), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000003"), leftPhotoURL: "Ghost1_L.jpg", rightPhotoURL: "Amina2_R.jpg", name: "Ghost", profileCode: "000003"),
+            Turtle(id: "Turtle #004", species: .green, location: "Sanur flats", lastSeen: "02 Aug 2026", sightings: 3, condition: .scarred, firstRecorded: "07 May 2026", isFavorite: true, coordinate: TurtleCoordinate(latitude: -8.6870, longitude: 115.2620), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000004"), leftPhotoURL: "Hoku1_L.jpg", rightPhotoURL: "Zizo2_R.jpg", name: "Hoku", profileCode: "000004"),
+            Turtle(id: "Turtle #005", species: .leatherback, location: "Pantai Timur", lastSeen: "28 Jul 2026", sightings: 1, condition: .healthy, firstRecorded: "16 Jun 2026", isFavorite: true, coordinate: TurtleCoordinate(latitude: -8.7800, longitude: 115.2500), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000005"), leftPhotoURL: "Amina2_L.jpg", rightPhotoURL: nil, name: "Zizo", profileCode: "000005"),
+            Turtle(id: "Turtle #006", species: .loggerhead, location: "Jimbaran Bay", lastSeen: "24 Jul 2026", sightings: 6, condition: .healthy, firstRecorded: "18 Feb 2026", isFavorite: false, coordinate: TurtleCoordinate(latitude: -8.7850, longitude: 115.1580), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000006"), leftPhotoURL: nil, rightPhotoURL: "Zizo1_R.jpg", name: "Koa", profileCode: "000006"),
+            Turtle(id: "Turtle #007", species: .hawksbill, location: "Legian Beach", lastSeen: "19 Jul 2026", sightings: 7, condition: .injured, firstRecorded: "02 Jan 2026", isFavorite: false, coordinate: TurtleCoordinate(latitude: -8.7040, longitude: 115.1660), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000007"), leftPhotoURL: "Ghost2_L.jpg", rightPhotoURL: "Amina2_R.jpg", name: "Nalu", profileCode: "000007"),
+            Turtle(id: "Turtle #008", species: .green, location: "Tuban Beach", lastSeen: "12 Jul 2026", sightings: 9, condition: .healthy, firstRecorded: "11 Jan 2026", isFavorite: false, coordinate: TurtleCoordinate(latitude: -8.7360, longitude: 115.1670), backendID: UUID(uuidString: "00000000-0000-4000-8000-000000000008"), leftPhotoURL: "Hoku2_L.jpg", rightPhotoURL: "Zizo2_R.jpg", name: "Moana", profileCode: "000008"),
+        ]
+
+        let names = [
+            "Sagara", "Tirta", "Nusa", "Bintang", "Karang", "Ombak", "Bayu", "Surya",
+            "Kurma", "Lestari", "Mutiara", "Samudra", "Cahaya", "Koral", "Rimba", "Pantai",
+            "Wayan", "Made", "Nyoman", "Ketut", "Putu", "Kadek", "Komang", "Gede",
+            "Luh", "Ayu", "Sari", "Dewi", "Indah", "Mega", "Kirana", "Tanjung"
+        ]
+        let leftPhotos = ["Amina1_L.jpg", "Aikane1_L.jpg", "Ghost1_L.jpg", "Hoku1_L.jpg", "Amina2_L.jpg", "Ghost2_L.jpg", "Hoku2_L.jpg", "Amina3_L.jpg"]
+        let rightPhotos = ["Amina1_R.jpg", "Zizo1_R.jpg", "Amina2_R.jpg", "Zizo2_R.jpg"]
+        let monthLabels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov"]
+
+        var rng: UInt64 = 2026_1129_88
+        func nextUnit() -> Double {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return Double((rng >> 33) & 0x7FFF_FFFF) / Double(0x7FFF_FFFF)
+        }
+        func nextSigned() -> Double { (nextUnit() * 2.0) - 1.0 }
+
+        var allTurtles = canonical
+        var allSightings: [Sighting] = []
+
+        for (index, turtle) in canonical.enumerated() {
             let coord = turtle.coordinate ?? TurtleCoordinate(latitude: -8.72, longitude: 115.20)
-            result.append(
+            allSightings.append(
                 Sighting(
                     name: turtle.displayName,
                     id: "demo-sighting-\(index + 1)",
@@ -1971,7 +2126,7 @@ enum DemoFixtures {
                 )
             )
             if turtle.sightings > 1 {
-                result.append(
+                allSightings.append(
                     Sighting(
                         name: turtle.displayName,
                         id: "demo-sighting-prev-\(index + 1)",
@@ -1985,8 +2140,81 @@ enum DemoFixtures {
                 )
             }
         }
-        return result
+
+        var seq = canonical.count
+        for (stationIdx, station) in baliCoastalStations.enumerated() {
+            for localIdx in 0..<station.extraTurtles {
+                seq += 1
+                let id = String(format: "Turtle #%03d", seq)
+                let baseName = names[(seq - 1) % names.count]
+                let displayName = "\(baseName) \(seq)"
+                let species: TurtleSpecies = (localIdx % 3 == 2) ? station.secondarySpecies : station.primarySpecies
+                let condRoll = nextUnit()
+                let condition: TurtleCondition = condRoll < 0.72 ? .healthy : (condRoll < 0.89 ? .scarred : .injured)
+
+                // Keep coordinates tightly hugging the coastline & offshore reef shelf (never drifting inland)
+                let lat = station.lat + station.offshoreLatBias * nextUnit() + nextSigned() * 0.008
+                let lon = station.lon + station.offshoreLonBias * nextUnit() + nextSigned() * 0.008
+                let coord = TurtleCoordinate(latitude: lat, longitude: lon)
+
+                let encounterCount = 2 + Int(nextUnit() * 4.0) // 2...5 sightings per coastal turtle
+                // Weight ~85% of latest sightings into Nov 2026 so the default "30 days" map view showcases a rich teal honeycomb
+                let latestMonthIdx = nextUnit() < 0.85 ? (monthLabels.count - 1) : max(7, monthLabels.count - 2 - Int(nextUnit() * 2.0))
+                let firstMonthIdx = max(0, latestMonthIdx - encounterCount)
+                let latestDay = 1 + Int(nextUnit() * 27.0)
+                let firstDay = 1 + Int(nextUnit() * 26.0)
+                let lastSeen = String(format: "%02d %@ 2026", latestDay, monthLabels[latestMonthIdx])
+                let firstRecorded = String(format: "%02d %@ 2026", firstDay, monthLabels[firstMonthIdx])
+
+                let turtle = Turtle(
+                    id: id,
+                    species: species,
+                    location: station.site,
+                    lastSeen: lastSeen,
+                    sightings: encounterCount,
+                    condition: condition,
+                    firstRecorded: firstRecorded,
+                    isFavorite: localIdx == 0 && stationIdx % 6 == 0,
+                    coordinate: coord,
+                    backendID: UUID(uuidString: String(format: "00000000-0000-4000-8000-%012d", seq)),
+                    leftPhotoURL: leftPhotos[seq % leftPhotos.count],
+                    rightPhotoURL: (seq % 5 == 0) ? nil : rightPhotos[seq % rightPhotos.count],
+                    name: displayName,
+                    profileCode: String(format: "%06d", seq)
+                )
+                allTurtles.append(turtle)
+
+                // Add sightings along this coastal station + neighboring reef hop for realistic journeys & dense coastal H3 cells
+                let neighbor = baliCoastalStations[(stationIdx + 1) % baliCoastalStations.count]
+                for obsIdx in 0..<encounterCount {
+                    let progress = encounterCount > 1 ? Double(obsIdx) / Double(encounterCount - 1) : 1.0
+                    let monthIdx = Int((Double(firstMonthIdx) + progress * Double(latestMonthIdx - firstMonthIdx)).rounded())
+                    let day = max(1, min(28, 2 + Int(nextUnit() * 25.0)))
+                    let dateStr = (obsIdx == encounterCount - 1) ? lastSeen : (obsIdx == 0 ? firstRecorded : String(format: "%02d %@ 2026", day, monthLabels[max(0, min(monthLabels.count - 1, monthIdx))]))
+                    let useNeighbor = obsIdx == 0 && encounterCount >= 4 && abs(neighbor.lat - station.lat) < 0.16 && abs(neighbor.lon - station.lon) < 0.16
+                    let sLat = (useNeighbor ? neighbor.lat : lat) + station.offshoreLatBias * 0.5 * nextUnit() + nextSigned() * 0.005
+                    let sLon = (useNeighbor ? neighbor.lon : lon) + station.offshoreLonBias * 0.5 * nextUnit() + nextSigned() * 0.005
+                    allSightings.append(
+                        Sighting(
+                            name: turtle.displayName,
+                            id: "bali-coast-s-\(seq)-\(obsIdx + 1)",
+                            turtleID: turtle.id,
+                            species: turtle.species,
+                            location: useNeighbor ? neighbor.site : station.site,
+                            date: dateStr,
+                            condition: turtle.condition,
+                            coordinate: TurtleCoordinate(latitude: sLat, longitude: sLon)
+                        )
+                    )
+                }
+            }
+        }
+        return (allTurtles, allSightings)
     }()
+
+    static let turtles: [Turtle] = baliBaselineDataset.turtles
+
+    static let sightings: [Sighting] = baliBaselineDataset.sightings
 
     // MARK: - Pan-Asia Super Account Demo Dataset (SE Asia, India & Indian Ocean, East Asia)
 
@@ -2099,8 +2327,7 @@ enum DemoFixtures {
 
     static let worldSuperDataset: (turtles: [Turtle], sightings: [Sighting]) = {
         let habitats: [WorldHabitatSeed] = [
-            // Indonesia & Coral Triangle (high-density multi-island showcase for H3 Res 4–6)
-            .init(code: "ID-BL", site: "Sanur & Nusa Penida Reef", lat: -8.715, lon: 115.320, turtleCount: 22, spreadDeg: 0.24, primarySpecies: .hawksbill, secondarySpecies: .green, migrationDeltaLat: -0.09, migrationDeltaLon: 0.22),
+            // Indonesia & Coral Triangle (Bali coastal perimeter is merged from baliBaselineDataset below)
             .init(code: "ID-KM", site: "Komodo & Flores Channel", lat: -8.540, lon: 119.560, turtleCount: 14, spreadDeg: 0.35, primarySpecies: .green, secondarySpecies: .hawksbill, migrationDeltaLat: 0.14, migrationDeltaLon: -0.25),
             .init(code: "ID-RA", site: "Misool & Wayag, Raja Ampat", lat: -1.120, lon: 130.380, turtleCount: 18, spreadDeg: 0.72, primarySpecies: .leatherback, secondarySpecies: .hawksbill, migrationDeltaLat: -0.45, migrationDeltaLon: 0.35),
             .init(code: "ID-DR", site: "Derawan & Sangalaki Atoll", lat: 2.240, lon: 118.320, turtleCount: 16, spreadDeg: 0.32, primarySpecies: .green, secondarySpecies: .hawksbill, migrationDeltaLat: -0.18, migrationDeltaLon: 0.20),
@@ -2171,8 +2398,8 @@ enum DemoFixtures {
         }
         func nextSigned() -> Double { (nextUnit() * 2.0) - 1.0 }
 
-        var turtles: [Turtle] = []
-        var sightings: [Sighting] = []
+        var turtles: [Turtle] = baliBaselineDataset.turtles
+        var sightings: [Sighting] = baliBaselineDataset.sightings
         var globalSeq = 0
 
         for habitat in habitats {

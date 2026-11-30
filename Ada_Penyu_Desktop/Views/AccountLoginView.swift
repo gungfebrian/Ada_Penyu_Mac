@@ -38,7 +38,12 @@ struct AccountLoginView: View {
                         }
 
                         signInCard
+
                         demoCard
+
+                        if !isSplit {
+                            compactWebsiteFooter
+                        }
 
                         #if DEBUG
                         Button {
@@ -226,18 +231,20 @@ struct AccountLoginView: View {
                 Text("Explore a demo")
                     .font(.system(size: 15, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
-                Text("Browse sample sightings and try photo review.")
+                Text("Browse Bali coastal H3 hexagons, sightings, and photo review.")
                     .font(.system(size: 13))
                     .foregroundStyle(AdaColors.secondaryInk)
             }
             HStack(spacing: 8) {
                 Button {
-                    openDemo(.worldSuperNetwork)
+                    openDemo(.demoResearcher)
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "globe.americas")
+                        Image(systemName: "hexagon.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AdaColors.navy)
                             .accessibilityHidden(true)
-                        Text("World Super Demo")
+                        Text("Bali Coast Demo")
                         Spacer(minLength: 6)
                         Text("⌘D")
                             .font(.system(size: 11))
@@ -252,21 +259,22 @@ struct AccountLoginView: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("d", modifiers: .command)
-                .accessibilityHint("Opens a workspace with sample records")
+                .disabled(isSigningIn)
+                .accessibilityHint("Opens the Bali coastal demo workspace with H3 hexagons")
 
                 ActionDropdown(
                     items: DemoDashboardPersona.allCases.map { persona in
                         DropdownAction(
                             title: persona.displayName,
                             subtitle: persona.roleLabel,
-                            icon: "person.crop.circle",
+                            icon: persona == .worldSuperNetwork ? "globe.americas" : (persona == .demoResearcher ? "hexagon.fill" : "person.crop.circle"),
                             selected: false,
                             action: { openDemo(persona) }
                         )
                     },
                     header: "Demo workspaces",
                     placement: .aboveLeading,
-                    minWidth: 232
+                    minWidth: 244
                 ) {
                     HStack(spacing: 6) {
                         Text("Demo roles")
@@ -279,14 +287,46 @@ struct AccountLoginView: View {
                     .padding(.horizontal, 12)
                     .frame(minHeight: 42)
                     .background(AdaColors.canvas, in: Capsule())
+                    .contentShape(Capsule())
                 }
-                .accessibilityLabel("Choose a demo role")
+                .disabled(isSigningIn)
             }
         }
-        .disabled(isSigningIn)
         .foregroundStyle(AdaColors.ink)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .adaCard(padding: 24)
+        .adaCard(padding: 20)
+    }
+
+    private func openDemo(_ persona: DemoDashboardPersona) {
+        guard !isSigningIn else { return }
+        password = ""
+        showsPassword = false
+        store.enterDemoWorkspace(persona: persona)
+    }
+
+    private var compactWebsiteFooter: some View {
+        HStack(spacing: 6) {
+            Text("AdaPenyu")
+                .foregroundStyle(AdaColors.secondaryInk)
+            Text("·")
+                .foregroundStyle(AdaColors.secondaryInk.opacity(0.6))
+                .accessibilityHidden(true)
+            Link(destination: AdaPenyuLinks.officialWebsiteURL) {
+                HStack(spacing: 4) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 11, weight: .medium))
+                    Text(AdaPenyuLinks.officialWebsiteDisplay)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(AdaColors.navy)
+            }
+            .buttonStyle(.plain)
+            .help("Open https://www.adapenyu.com")
+            .accessibilityIdentifier("login.officialWebsiteLink.compact")
+        }
+        .font(.system(size: 12, weight: .medium))
+        .frame(maxWidth: .infinity)
+        .padding(.top, 4)
     }
 
     private func welcomePanel(height: CGFloat) -> some View {
@@ -355,13 +395,39 @@ struct AccountLoginView: View {
                         .foregroundStyle(.white.opacity(0.56))
                 }
             }
+            .accessibilityHidden(true)
 
-            Text("AdaPenyu · Since 2026")
-                .font(.system(size: 11.5, weight: .medium))
-                .tracking(0.3)
-                .foregroundStyle(.white.opacity(0.52))
+            HStack(spacing: 8) {
+                Text("AdaPenyu · Since 2026")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .tracking(0.3)
+                    .foregroundStyle(.white.opacity(0.52))
+
+                Text("·")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.36))
+                    .accessibilityHidden(true)
+
+                Link(destination: AdaPenyuLinks.officialWebsiteURL) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .accessibilityHidden(true)
+                        Text(AdaPenyuLinks.officialWebsiteDisplay)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .tracking(0.2)
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(.white.opacity(0.78))
+                }
+                .buttonStyle(.plain)
+                .help("Open https://www.adapenyu.com")
+                .accessibilityLabel("Visit adapenyu.com")
+                .accessibilityIdentifier("login.officialWebsiteLink")
+            }
         }
-        .accessibilityHidden(true)
     }
 
     private func brandLockup(color: Color) -> some View {
@@ -393,13 +459,6 @@ struct AccountLoginView: View {
 
     private var passwordPrompt: Text {
         Text("Enter your password").foregroundColor(AdaColors.secondaryInk)
-    }
-
-    private func openDemo(_ persona: DemoDashboardPersona) {
-        guard !isSigningIn else { return }
-        password = ""
-        showsPassword = false
-        store.enterDemoWorkspace(persona: persona)
     }
 
     private func signIn() {

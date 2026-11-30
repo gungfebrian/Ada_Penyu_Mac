@@ -80,8 +80,10 @@ struct ContentView: View {
                     accountName: store.accountName,
                     accountEmail: store.authEmail,
                     accountOrganization: store.accountOrganization,
-                    accountRole: store.isDemoBypassActive ? "Demo" : (store.isLiveOwner ? "Owner" : (store.isLiveRanger ? "Ranger" : store.accountRoleLabel)),
+                    accountRole: store.isDemoBypassActive ? "Demo" : (store.isLiveOwner ? "Owner" : (store.isLiveAdmin ? "Admin" : (store.isLiveRanger ? "Ranger" : store.accountRoleLabel))),
+                    accountAvatarImage: store.accountAvatarImage,
                     isDemoWorkspace: store.isDemoBypassActive,
+                    onChangeAccountPhoto: { store.chooseAccountPhoto() },
                     onSignOut: signOutAction,
                     isCollapsed: isSidebarCollapsed,
                     notSurePendingCount: store.notSureAttentionCount,
@@ -351,6 +353,7 @@ struct ContentView: View {
             MapPageView(turtles: store.allKnownTurtles,
                 sightings: store.sightings, selectedPeriod: $store.selectedMapPeriod,
                 selectedSpecies: $store.mapSpecies, selectedCondition: $store.mapCondition,
+                alwaysShowHexagons: store.isH3ShowcaseModeEnabled,
                 onReload: { Task { await store.reloadMap() } }, onSelect: store.select,
                 focusTurtleID: focusedMapTurtleID,
                 onFocusConsumed: { focusedMapTurtleID = nil },
@@ -369,8 +372,7 @@ struct ContentView: View {
                 offset: store.individualsOffset,
                 isLoading: store.isIndividualsLoading,
                 onPage: { page in Task { await store.loadIndividualsPage(page) } },
-                sort: $store.sort,
-                savedTurtles: store.favoriteTurtles
+                sort: $store.sort
             )
         case .sightings:
             SightingsListView(sightings: store.sightings, onSelect: openSighting)

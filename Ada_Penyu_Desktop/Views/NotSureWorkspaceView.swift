@@ -196,7 +196,9 @@ struct NotSureWorkspaceView: View {
                 .adaCard(padding: 14, radius: 18)
             }
 
-            if visibleCases.isEmpty && remoteRows.isEmpty {
+            let cases = visibleCases
+            let remote = remoteRows
+            if cases.isEmpty && remote.isEmpty {
                 emptyQueue
                 if !showsReviewed && store.hasMoreMobileReviews {
                     Button("Load more") { Task { await store.loadMobileReviewQueue(loadMore: true) } }
@@ -205,8 +207,8 @@ struct NotSureWorkspaceView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 12) {
-                        if !remoteRows.isEmpty { mobileCaseList }
-                        if !visibleCases.isEmpty { caseList }
+                        if !remote.isEmpty { mobileCaseList }
+                        if !cases.isEmpty { caseList }
                         if !showsReviewed && store.hasMoreMobileReviews {
                             Button("Load more") { Task { await store.loadMobileReviewQueue(loadMore: true) } }
                                 .buttonStyle(AdaPillButtonStyle(secondary: true))
@@ -558,6 +560,14 @@ private struct NotSureCaseDetail: View {
         let anchorsSignature: Int
     }
 
+    private struct AlignmentEvaluationKey: Equatable {
+        let candidateID: String?
+        let anchors: [ManualAnchorPair]
+        let queryCacheKey: ContourCacheKey?
+        let queryPatternCount: Int
+        let excludedQueryScales: Set<Int>
+    }
+
     @ObservedObject var store: AppStore
     let item: EscalatedNotSureCase
     let queueIndex: Int
@@ -613,6 +623,7 @@ private struct NotSureCaseDetail: View {
     @State private var showWarpedContoursOnPhoto = false
     @State private var warpedPhotoCache: [WarpCacheKey: NSImage] = [:]
     @State private var isRenderingWarp = false
+    @State private var cachedAlignmentResult: HumanAssistedAlignmentResult?
 
     // Progressive Disclosure Options (Possible — inside single `⋯` popover)
     @State private var showsOptionsPopover = false
@@ -783,8 +794,18 @@ private struct NotSureCaseDetail: View {
         return anchorsByCandidateID[cand.id] ?? []
     }
 
+    private var alignmentEvalKey: AlignmentEvaluationKey {
+        AlignmentEvaluationKey(
+            candidateID: selectedCandidate?.id,
+            anchors: activeAnchors,
+            queryCacheKey: queryCacheKey,
+            queryPatternCount: queryAnalysis?.patterns.count ?? 0,
+            excludedQueryScales: excludedQueryScales
+        )
+    }
+
     private var alignmentResult: HumanAssistedAlignmentResult {
-        HumanAssistedAlignmentEvaluator.evaluate(
+        cachedAlignmentResult ?? HumanAssistedAlignmentEvaluator.evaluate(
             anchors: activeAnchors,
             queryPatterns: visibleQueryPatterns
         )
@@ -940,6 +961,12 @@ private struct NotSureCaseDetail: View {
         }
         .onChange(of: sightingPatchSource, initial: true) { _, _ in updatePatchSources() }
         .onChange(of: candidatePatchSource) { _, _ in updatePatchSources() }
+        .onChange(of: alignmentEvalKey, initial: true) { _, _ in
+            cachedAlignmentResult = HumanAssistedAlignmentEvaluator.evaluate(
+                anchors: activeAnchors,
+                queryPatterns: visibleQueryPatterns
+            )
+        }
         .onChange(of: activeSightingSide) { _, _ in
             viewports.sighting = NotSurePhotoViewport()
             viewports.overlay = NotSurePhotoViewport()
@@ -2992,17 +3019,21 @@ private struct NotSureCaseDetail: View {
 
     private func runCroppedLiveSearch(rect: CGRect, rotationDegrees: Double, usePairedSide: Bool) async {
         applyLocalCropROI(rect)
-        guard liveSearchAvailable, let image = item.queryImage,
-              let preparedJPEG = SquareOverlayMapper.prepareReMatchJPEG(
-                  from: image,
-                  normalizedRect: rect,
-                  rotationDegrees: rotationDegrees
-              ) else {
+        guard liveSearchAvailable,
+              let cg = item.queryImage?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             showsCropSheet = false
             return
         }
         isCropResearching = true
         defer { isCropResearching = false; showsCropSheet = false }
+        let preparedJPEG = await Task.detached(priority: .userInitiated) {
+            SquareOverlayMapper.prepareReMatchJPEG(
+                from: cg,
+                normalizedRect: rect,
+                rotationDegrees: rotationDegrees
+            )
+        }.value
+        guard !Task.isCancelled, let preparedJPEG else { return }
         await runLiveSearch(overridePhotoData: preparedJPEG, usePairedSide: usePairedSide)
     }
 
@@ -3684,17 +3715,49 @@ private struct ReviewQueueThumbnail: View {
     let sightingID: UUID
     let photo: MobileReviewPhoto?
     @State private var image: NSImage?
+
+    private var cachePath: String {
+        guard let photo else { return "" }
+        return "queue-thumb|\(photo.id.uuidString)|\(photo.revision ?? "legacy")"
+    }
+
     var body: some View {
+        let cachedSync = cachePath.isEmpty ? nil : TurtleThumbnailCache.shared.cached(path: cachePath, pointSize: 68)
+        let displayed = cachedSync ?? image
+
         Group {
-            if let image { Image(nsImage: image).resizable().scaledToFill() }
+            if let displayed { Image(nsImage: displayed).resizable().scaledToFill() }
             else { Image(systemName: "photo").font(.system(size: 24)).frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         .frame(width: 68, height: 68).clipped()
         .background(AdaColors.surfaceMuted, in: RoundedRectangle(cornerRadius: 12))
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .task(id: "\(photo?.id.uuidString ?? "")-\(photo?.revision ?? "legacy")") {
-            image = nil
-            if let photo { image = await store.loadQueueThumbnail(sightingID: sightingID, photo: photo) }
+        .task(id: cachePath) {
+            guard let photo else {
+                image = nil
+                return
+            }
+            if let hit = TurtleThumbnailCache.shared.cached(path: cachePath, pointSize: 68) {
+                if image !== hit { image = hit }
+                return
+            }
+            if image != nil { image = nil }
+            guard let loaded = await store.loadQueueThumbnail(sightingID: sightingID, photo: photo),
+                  !Task.isCancelled else { return }
+            let targetMax = TurtleThumbnailCache.pixelBucket(for: 68)
+            let downsampled: NSImage
+            if !loaded.representations.isEmpty {
+                downsampled = await Task.detached(priority: .userInitiated) {
+                    TurtleThumbnailCache.downsample(image: loaded, maxPixelSize: targetMax)
+                }.value
+            } else {
+                downsampled = loaded
+            }
+            guard !Task.isCancelled else { return }
+            if !downsampled.representations.isEmpty {
+                TurtleThumbnailCache.shared.store(downsampled, path: cachePath, pointSize: 68)
+            }
+            image = downsampled
         }
     }
 }

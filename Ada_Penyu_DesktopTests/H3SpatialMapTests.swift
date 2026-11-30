@@ -153,6 +153,58 @@ final class H3SpatialMapTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(countries.filter { !$0.isoCode.isEmpty }.count, 22)
     }
 
+    func testBaliCoastalDemoPopulatesH3HexagonsAcrossAllSidesOfBali() {
+        let baliCoastRegion = MKCoordinateRegion(
+            center: .init(latitude: -8.46, longitude: 115.08),
+            span: .init(latitudeDelta: 1.05, longitudeDelta: 1.48)
+        )
+        XCTAssertEqual(H3SpatialIndex.resolution(for: baliCoastRegion), 6)
+
+        let baliSideRegion = MKCoordinateRegion(
+            center: .init(latitude: -8.50, longitude: 115.55),
+            span: .init(latitudeDelta: 0.42, longitudeDelta: 0.50)
+        )
+        XCTAssertEqual(H3SpatialIndex.resolution(for: baliSideRegion), 7)
+
+        let fittedRegion = MapSightingLayout.region(containing: DemoFixtures.sightings)
+        XCTAssertEqual(H3SpatialIndex.resolution(for: fittedRegion), 6, "Fitting Bali Coast Demo should open directly at H3 Res 6")
+
+        let res6Cells = H3SpatialIndex.aggregate(sightings: DemoFixtures.sightings, resolution: 6)
+        XCTAssertGreaterThanOrEqual(DemoFixtures.turtles.count, 150, "Bali Coast Demo should include dense turtles around every side of Bali")
+        XCTAssertGreaterThanOrEqual(DemoFixtures.sightings.count, 500, "Bali Coast Demo should include dense coastal sightings for rich H3 choropleth contrast")
+        XCTAssertGreaterThanOrEqual(res6Cells.count, 24, "All sides of Bali + Nusa Penida should form a continuous coastal H3 Res 6 ring")
+        let res7Cells = H3SpatialIndex.aggregate(sightings: DemoFixtures.sightings, resolution: 7)
+        XCTAssertGreaterThanOrEqual(res7Cells.count, 55, "Zooming into Bali sides should render fine-grained H3 Res 7 coastal hexagons")
+        XCTAssertTrue(res6Cells.contains { $0.center.latitude > -8.20 }, "North Bali coast should have H3 hexagons")
+        XCTAssertTrue(res6Cells.contains { $0.center.latitude < -8.75 }, "South/Bukit Bali coast should have H3 hexagons")
+        XCTAssertTrue(res6Cells.contains { $0.center.longitude < 114.70 }, "West Bali coast should have H3 hexagons")
+        XCTAssertTrue(res6Cells.contains { $0.center.longitude > 115.50 }, "East Bali & Nusa Penida should have H3 hexagons")
+
+        // Showcase Mode lets hexagons grow big first before splitting into finer resolutions
+        let southBaliRegion = MKCoordinateRegion(
+            center: .init(latitude: -8.705, longitude: 115.325),
+            span: .init(latitudeDelta: 0.44, longitudeDelta: 0.66)
+        )
+        XCTAssertEqual(H3SpatialIndex.resolution(for: southBaliRegion, alwaysShowHexagons: true), 6)
+
+        let tightKutaRegion = MKCoordinateRegion(
+            center: .init(latitude: -8.72, longitude: 115.16),
+            span: .init(latitudeDelta: 0.12, longitudeDelta: 0.16)
+        )
+        XCTAssertNil(H3SpatialIndex.resolution(for: tightKutaRegion, alwaysShowHexagons: false))
+        XCTAssertEqual(H3SpatialIndex.resolution(for: tightKutaRegion, alwaysShowHexagons: true), 6, "Hexagons should grow big at 0.12° before splitting")
+        let beachRegion = MKCoordinateRegion(
+            center: .init(latitude: -8.72, longitude: 115.16),
+            span: .init(latitudeDelta: 0.05, longitudeDelta: 0.07)
+        )
+        XCTAssertEqual(H3SpatialIndex.resolution(for: beachRegion, alwaysShowHexagons: true), 7)
+        let microBayRegion = MKCoordinateRegion(
+            center: .init(latitude: -8.72, longitude: 115.16),
+            span: .init(latitudeDelta: 0.015, longitudeDelta: 0.02)
+        )
+        XCTAssertEqual(H3SpatialIndex.resolution(for: microBayRegion, alwaysShowHexagons: true), 8)
+    }
+
     private func makeSighting(id: String, turtleID: String, species: TurtleSpecies, lat: Double, lon: Double) -> Sighting {
         Sighting(
             name: turtleID,

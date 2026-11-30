@@ -61,6 +61,7 @@ extension TurtleLogSummary {
     /// overall health or a later encounter with no assessment.
     var markingCondition: TurtleCondition? {
         guard isBodyConditionRecord else { return nil }
+        if bodySpot != nil { return condition }
         switch status.lowercased() {
         case "wound", "injury", "injured", "missing limb", "fibropapilloma": return .injured
         case "scar", "scarred", "tag scar", "scratch", "deformity", "barnacles", "barnacle", "other": return .scarred

@@ -64,7 +64,7 @@ final class MapSightingLayoutTests: XCTestCase {
         ]
         let zoomedOutRegion = MKCoordinateRegion(
             center: .init(latitude: -8.71, longitude: 115.30),
-            span: .init(latitudeDelta: 2.5, longitudeDelta: 2.5)
+            span: .init(latitudeDelta: 3.5, longitudeDelta: 3.5)
         )
 
         let clusters = MapSightingLayout.clusters(for: items, in: zoomedOutRegion)
@@ -72,6 +72,7 @@ final class MapSightingLayoutTests: XCTestCase {
         XCTAssertEqual(clusters.first?.count, 4)
         XCTAssertEqual(clusters.first?.uniqueTurtleCount, 4)
         XCTAssertEqual(clusters.first?.distinctLocationCount, 3)
+        XCTAssertEqual(clusters.first?.isGroup, true)
         XCTAssertEqual(clusters.first?.isMerged, true)
         XCTAssertEqual(clusters.first?.canSplit, true)
     }
@@ -90,7 +91,7 @@ final class MapSightingLayoutTests: XCTestCase {
 
         let clusters = MapSightingLayout.clusters(for: items, in: zoomedInRegion)
         XCTAssertEqual(clusters.count, 3)
-        XCTAssertTrue(clusters.allSatisfy { !$0.isMerged })
+        XCTAssertTrue(clusters.allSatisfy { !$0.isGroup && !$0.isMerged })
         XCTAssertEqual(clusters.map(\.count), [1, 2, 1])
     }
 
@@ -109,6 +110,7 @@ final class MapSightingLayoutTests: XCTestCase {
         XCTAssertEqual(clusters.count, 1)
         XCTAssertEqual(clusters.first?.count, 3)
         XCTAssertEqual(clusters.first?.distinctLocationCount, 1)
+        XCTAssertEqual(clusters.first?.isGroup, false)
         XCTAssertEqual(clusters.first?.isMerged, false)
         XCTAssertEqual(clusters.first?.canSplit, false)
     }
@@ -149,6 +151,131 @@ final class MapSightingLayoutTests: XCTestCase {
         XCTAssertEqual(clusters.first?.count, 2)
         XCTAssertEqual(clusters.first?.canSplit, true)
         XCTAssertEqual(abs(clusters.first?.coordinate.longitude ?? 0), 180, accuracy: 0.001)
+    }
+
+    // MARK: - Mobile ViewportSightingClustering parity
+
+    private let mobileViewport = CGSize(width: 390, height: 844)
+    private let mobileCenter = MKMapPoint(CLLocationCoordinate2D(latitude: -8.72, longitude: 115.17))
+
+    func testViewportNearbyPinsBecomeOneNumberedGroupAndSeparateWithZoom() {
+        let sources = [viewportSource("a", xOffset: -100), viewportSource("b"), viewportSource("c", xOffset: 100)]
+        let distant = ViewportSightingClustering.makeClusters(
+            from: sources,
+            visibleRect: viewportRect(width: 100_000),
+            viewport: mobileViewport
+        )
+        XCTAssertEqual(distant.count, 1)
+        XCTAssertEqual(distant[0].count, 3)
+        XCTAssertTrue(distant[0].isGroup)
+
+        let close = ViewportSightingClustering.makeClusters(
+            from: sources,
+            visibleRect: viewportRect(width: 400),
+            viewport: mobileViewport
+        )
+        XCTAssertEqual(close.count, 3)
+        XCTAssertTrue(close.allSatisfy { !$0.isGroup })
+        XCTAssertEqual(Set(close.flatMap(\.sightings).map(\.id)), Set(sources.flatMap(\.sightings).map(\.id)))
+    }
+
+    func testViewportIdenticalCoordinatesStayAsOverlappingUnnumberedPinsAtEveryZoom() {
+        let sources = [viewportSource("a"), viewportSource("b"), viewportSource("c")]
+        let distant = ViewportSightingClustering.makeClusters(
+            from: sources,
+            visibleRect: viewportRect(width: 100_000),
+            viewport: mobileViewport
+        )
+        XCTAssertEqual(distant.count, 3)
+        XCTAssertTrue(distant.allSatisfy { !$0.isGroup && $0.count == 1 && $0.isSpread })
+        let projected = distant.map { MKMapPoint($0.coordinate).x }
+        let stackWidth = (projected.max()! - projected.min()!) / viewportRect(width: 100_000).width * mobileViewport.width
+        XCTAssertLessThan(stackWidth, 52)
+
+        let close = ViewportSightingClustering.makeClusters(
+            from: sources,
+            visibleRect: viewportRect(width: 1_000),
+            viewport: mobileViewport
+        )
+        XCTAssertEqual(close.count, 3)
+        XCTAssertTrue(close.allSatisfy(\.isSpread))
+        XCTAssertEqual(Set(close.map { $0.coordinate.longitude }).count, 3)
+        for pin in close {
+            XCTAssertEqual(pin.members[0].coordinate.latitude, mobileCenter.coordinate.latitude, accuracy: 0.000001)
+            XCTAssertEqual(pin.members[0].sightings[0].coordinate.longitude, mobileCenter.coordinate.longitude)
+        }
+    }
+
+    func testViewportExactDuplicatesAreNotAbsorbedIntoNearbyNumberedGroups() {
+        let sources = [
+            viewportSource("same-a"),
+            viewportSource("same-b"),
+            viewportSource("near-a", xOffset: 100),
+            viewportSource("near-b", xOffset: 200),
+        ]
+        let pins = ViewportSightingClustering.makeClusters(
+            from: sources,
+            visibleRect: viewportRect(width: 100_000),
+            viewport: mobileViewport
+        )
+        let stack = pins.filter(\.isSpread)
+        XCTAssertEqual(Set(stack.map(\.id)), ["same-a", "same-b"])
+        XCTAssertTrue(stack.allSatisfy { !$0.isGroup && $0.count == 1 })
+        XCTAssertEqual(pins.first(where: \.isGroup)?.count, 2)
+        XCTAssertEqual(pins.flatMap(\.sightings).count, 4)
+    }
+
+    func testViewportGroupIdentityDoesNotChangeWhenPanningOrInputOrderChanges() {
+        let sources = [viewportSource("a"), viewportSource("b", xOffset: 20)]
+        let original = ViewportSightingClustering.makeClusters(
+            from: sources,
+            visibleRect: viewportRect(width: 100_000),
+            viewport: mobileViewport
+        )
+        let moved = ViewportSightingClustering.makeClusters(
+            from: Array(sources.reversed()),
+            visibleRect: viewportRect(width: 100_000).offsetBy(dx: 500, dy: 1_000),
+            viewport: mobileViewport
+        )
+        XCTAssertEqual(original.map(\.id), moved.map(\.id))
+        XCTAssertEqual(original[0].count, moved[0].count)
+    }
+
+    func testViewportEmptyDataAndInvalidViewportDoNotInventOrLoseSightings() {
+        XCTAssertTrue(
+            ViewportSightingClustering.makeClusters(
+                from: [],
+                visibleRect: viewportRect(width: 1_000),
+                viewport: mobileViewport
+            ).isEmpty
+        )
+        let sources = [viewportSource("a"), viewportSource("b")]
+        let pins = ViewportSightingClustering.makeClusters(from: sources, visibleRect: .null, viewport: .zero)
+        XCTAssertEqual(pins.count, 2)
+        XCTAssertEqual(pins.flatMap(\.sightings).count, 2)
+    }
+
+    func testViewportTappingGroupProducesCloserCameraRect() throws {
+        let current = viewportRect(width: 100_000)
+        let sources = [viewportSource("a"), viewportSource("b", xOffset: 100)]
+        let group = try XCTUnwrap(
+            ViewportSightingClustering.makeClusters(from: sources, visibleRect: current, viewport: mobileViewport).first
+        )
+        let closer = ViewportSightingClustering.expansionRect(for: group, current: current)
+        XCTAssertLessThan(closer.width, current.width)
+        XCTAssertLessThan(closer.height, current.height)
+        XCTAssertTrue(closer.contains(mobileCenter))
+    }
+
+    private func viewportRect(width: Double) -> MKMapRect {
+        MKMapRect(x: mobileCenter.x - width / 2, y: mobileCenter.y - width, width: width, height: width * 2)
+    }
+
+    private func viewportSource(_ id: String, xOffset: Double = 0) -> ViewportSightingSource {
+        let coordinate = MKMapPoint(x: mobileCenter.x + xOffset, y: mobileCenter.y).coordinate
+        let point = TurtleCoordinate(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        let record = sighting(id, location: "Kuta", latitude: point.latitude, longitude: point.longitude)
+        return ViewportSightingSource(id: id, coordinate: point, sightings: [record])
     }
 
     private func sighting(

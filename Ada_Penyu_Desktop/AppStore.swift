@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -92,8 +93,18 @@ final class AppStore: ObservableObject {
     @Published private(set) var accountName = "Researcher"
     @Published private(set) var accountOrganization = ""
     @Published private(set) var accountRoleLabel = "Conservation Lead"
+    @Published private(set) var accountAvatarImage: NSImage?
     @Published private(set) var isDemoBypassActive = false
     @Published private(set) var demoPersona: DemoDashboardPersona = .demoResearcher
+    @Published var isH3ShowcaseModeEnabled: Bool = {
+        let key = "ada.map.h3ShowcaseMode"
+        if UserDefaults.standard.object(forKey: key) == nil { return true }
+        return UserDefaults.standard.bool(forKey: key)
+    }() {
+        didSet {
+            UserDefaults.standard.set(isH3ShowcaseModeEnabled, forKey: "ada.map.h3ShowcaseMode")
+        }
+    }
     @Published private(set) var dashboardLayout: DashboardAccountLayout = DashboardAccountLayout.makeDefault(
         for: DemoDashboardPersona.demoResearcher.accountStorageKey,
         preset: .generalOverview
@@ -129,6 +140,7 @@ final class AppStore: ObservableObject {
     private var client: APIClient
     private var repository: TurtleRepository
     private let dashboardLayoutStore: DashboardLayoutStore
+    private let avatarStore: AccountAvatarStore
     private let reviewJournal: NotSureReviewJournal
     private var loadedReviewScope: String?
     private let hasInjectedRepository: Bool
@@ -178,7 +190,8 @@ final class AppStore: ObservableObject {
         dashboardLayoutStore: DashboardLayoutStore? = nil,
         reviewJournal: NotSureReviewJournal? = nil,
         localization: LocalizationManager? = nil,
-        contourPreferences: DesktopContourPreferencesStore? = nil
+        contourPreferences: DesktopContourPreferencesStore? = nil,
+        avatarStorageDirectory: URL? = nil
     ) {
         let client = client ?? APIClient()
         self.client = client
@@ -188,6 +201,7 @@ final class AppStore: ObservableObject {
         self.localization = localization ?? LocalizationManager()
         self.contourPreferences = contourPreferences ?? DesktopContourPreferencesStore()
         self.dashboardLayoutStore = dashboardLayoutStore ?? DashboardLayoutStore()
+        self.avatarStore = AccountAvatarStore(directoryURL: avatarStorageDirectory)
         self.reviewJournal = reviewJournal ?? NotSureReviewJournal()
         self.apiBaseURLString = client.baseURL.absoluteString
         self.hasInjectedRepository = repository != nil
@@ -299,8 +313,23 @@ final class AppStore: ObservableObject {
         currentLiveUser?.role == .owner && currentLiveUser?.organisationID != nil
     }
 
+    var isLiveAdmin: Bool {
+        currentLiveUser?.isAdmin == true && currentLiveUser?.organisationID != nil
+    }
+
     var isLiveRanger: Bool {
         currentLiveUser?.role == .ranger && currentLiveUser?.organisationID != nil
+    }
+
+    /// Only authenticated Admin / Owner sessions may toggle Demo Workspace on or off.
+    /// Because an admin's live session is preserved while demo mode is active, this remains
+    /// `true` during an admin demo session so they can switch personas or exit back to live.
+    var canManageDemoWorkspace: Bool {
+        client.account?.isAdmin == true
+    }
+
+    var activeAccountStorageKey: String {
+        currentDashboardAccountKey
     }
 
     var currentDashboardAccountKey: String {
@@ -341,9 +370,17 @@ final class AppStore: ObservableObject {
             authEmail = client.account?.email ?? ""
             accountName = client.account?.displayName ?? "Researcher"
             accountOrganization = client.account?.organisationName ?? ""
-            accountRoleLabel = client.account?.role == .ranger ? "Field Patrol Ranger" : "Organization Owner"
+            switch client.account?.role {
+            case .ranger:
+                accountRoleLabel = "Field Patrol Ranger"
+            case .admin:
+                accountRoleLabel = "Administrator"
+            case .owner, .none:
+                accountRoleLabel = "Organization Owner"
+            }
         }
         syncDashboardLayoutForCurrentAccount()
+        syncAccountAvatarForCurrentAccount()
         if loadedReviewScope != notSureReviewScope {
             reloadNotSureQueue()
         }
@@ -356,10 +393,77 @@ final class AppStore: ObservableObject {
         )
     }
 
+    private func syncAccountAvatarForCurrentAccount() {
+        guard canLoadRecords else {
+            accountAvatarImage = nil
+            return
+        }
+        accountAvatarImage = avatarStore.loadImage(for: activeAccountStorageKey)
+    }
+
+    // MARK: - Profile Photo (Avatar)
+
+    func chooseAccountPhoto() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Profile Photo"
+        panel.prompt = "Choose"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.png, .jpeg, .heic, .image]
+        guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
+
+        let storageKey = activeAccountStorageKey
+        let generation = sessionGeneration
+        let avatarStore = avatarStore
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let rawData = try Data(contentsOf: selectedURL)
+                let pngData = try AccountAvatarStore.makeAvatarPNGData(from: rawData, targetSize: 256)
+                try avatarStore.save(pngData: pngData, for: storageKey)
+                await MainActor.run { [weak self] in
+                    guard let self, self.sessionGeneration == generation, self.activeAccountStorageKey == storageKey else { return }
+                    self.accountAvatarImage = NSImage(data: pngData)
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.sessionGeneration == generation else { return }
+                    self.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func setAccountPhotoData(_ data: Data) throws {
+        let pngData = try AccountAvatarStore.makeAvatarPNGData(from: data, targetSize: 256)
+        let key = activeAccountStorageKey
+        try avatarStore.save(pngData: pngData, for: key)
+        accountAvatarImage = NSImage(data: pngData)
+    }
+
+    func removeAccountPhoto() {
+        avatarStore.remove(for: activeAccountStorageKey)
+        accountAvatarImage = nil
+    }
+
     // MARK: - Quick Demo Bypass & Per-Account Widget Personalization
 
+    @discardableResult
+    func setAdminDemoWorkspaceEnabled(_ enabled: Bool, persona: DemoDashboardPersona? = nil) -> Bool {
+        guard canManageDemoWorkspace else { return false }
+        if enabled {
+            enterDemoWorkspace(persona: persona ?? demoPersona)
+        } else {
+            exitDemoWorkspace()
+        }
+        return true
+    }
+
     func enterDemoWorkspace(persona: DemoDashboardPersona = .demoResearcher) {
-        client.logout()
+        if client.account?.isAdmin != true {
+            client.logout()
+        }
         isDemoBypassActive = true
         demoPersona = persona
         isEditingDashboardWidgets = false
@@ -370,6 +474,21 @@ final class AppStore: ObservableObject {
             selectedMapPeriod = .allTime
         }
         updateAccount()
+        let generation = sessionGeneration
+        demoReloadTask?.cancel()
+        demoReloadTask = Task {
+            guard sessionGeneration == generation, !Task.isCancelled else { return }
+            await reloadAll()
+        }
+    }
+
+    func exitDemoWorkspace() {
+        guard isDemoBypassActive else { return }
+        isDemoBypassActive = false
+        isEditingDashboardWidgets = false
+        clearPrivateState(keepDemoMode: false)
+        updateAccount()
+        guard canLoadRecords else { return }
         let generation = sessionGeneration
         demoReloadTask?.cancel()
         demoReloadTask = Task {
@@ -604,10 +723,10 @@ final class AppStore: ObservableObject {
         await loadWaitingLogs()
     }
 
-    private func loadWaitingLogs() async {
+    private func loadWaitingLogs(maxPages: Int? = nil) async {
         let generation = sessionGeneration
         do {
-            let logs = try await fetchWaitingLogs(generation: generation)
+            let logs = try await fetchWaitingLogs(generation: generation, maxPages: maxPages)
             guard sessionGeneration == generation else { return }
             waitingLogs = logs
         } catch {
@@ -616,16 +735,19 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func fetchWaitingLogs(generation: UUID) async throws -> [OrganizationLog] {
+    private func fetchWaitingLogs(generation: UUID, maxPages: Int? = nil) async throws -> [OrganizationLog] {
         var collected: [OrganizationLog] = []
         var offset = 0
         var total = Int.max
+        var pagesFetched = 0
         while offset < total {
+            if let maxPages, pagesFetched >= maxPages { break }
             let page = try await repository.listLogs(identifiedOnly: false, limit: 50, offset: offset)
             guard sessionGeneration == generation else { throw CancellationError() }
             collected.append(contentsOf: page.items)
             total = page.total
             offset += page.items.count
+            pagesFetched += 1
             if page.items.isEmpty { break }
         }
         return collected.filter { OrganizationLog.isWaiting($0) }
@@ -1246,7 +1368,6 @@ final class AppStore: ObservableObject {
 
     func reloadAll() async {
         guard canLoadRecords else { return }
-        await loadWaitingLogs()
         let generation = sessionGeneration
         allRequest += 1
         let allRevision = allRequest
@@ -1267,12 +1388,13 @@ final class AppStore: ObservableObject {
             if sessionGeneration == generation, individualRequest == individualRevision { isIndividualsLoading = false }
         }
         do {
+            async let waiting: Void = loadWaitingLogs(maxPages: 2)
             async let individuals = repository.listIndividuals(query: individualQuery)
             async let favorites = repository.listFavorites()
             async let dashboard = repository.dashboard(query: dashboardQuery)
             async let trendSnapshot = try? repository.dashboard(query: currentTrendDashboardQuery)
             async let sightings = repository.mapSightings(query: mapQuery)
-            let (page, favoriteItems, snapshot, trend, mapItems) = try await (individuals, favorites, dashboard, trendSnapshot, sightings)
+            let (_, page, favoriteItems, snapshot, trend, mapItems) = try await (waiting, individuals, favorites, dashboard, trendSnapshot, sightings)
             guard sessionGeneration == generation else { return }
             if individualRequest == individualRevision, currentIndividualQuery == individualQuery {
                 turtles = page.items
@@ -1881,4 +2003,117 @@ final class AppStore: ObservableObject {
         }
     }
 
+}
+
+enum AccountAvatarError: LocalizedError {
+    case invalidImage
+    case encodingFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidImage: "The selected file could not be read as an image."
+        case .encodingFailed: "The profile photo could not be saved."
+        }
+    }
+}
+
+struct AccountAvatarStore: Sendable {
+    let directoryURL: URL
+
+    init(directoryURL: URL? = nil) {
+        if let directoryURL {
+            self.directoryURL = directoryURL
+        } else {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            self.directoryURL = base
+                .appendingPathComponent("AdaPenyu", isDirectory: true)
+                .appendingPathComponent("Avatars", isDirectory: true)
+        }
+    }
+
+    static func sanitizedKey(_ rawKey: String) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        let mapped = rawKey.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
+        let cleaned = String(mapped).trimmingCharacters(in: CharacterSet(charactersIn: "._"))
+        return cleaned.isEmpty ? "account" : cleaned
+    }
+
+    func fileURL(for accountKey: String) -> URL {
+        directoryURL.appendingPathComponent("\(Self.sanitizedKey(accountKey)).png", isDirectory: false)
+    }
+
+    func loadImage(for accountKey: String) -> NSImage? {
+        let url = fileURL(for: accountKey)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return NSImage(data: data)
+    }
+
+    func save(pngData: Data, for accountKey: String) throws {
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        try pngData.write(to: fileURL(for: accountKey), options: .atomic)
+    }
+
+    func remove(for accountKey: String) {
+        try? FileManager.default.removeItem(at: fileURL(for: accountKey))
+    }
+
+    static func makeAvatarPNGData(from data: Data, targetSize: Int = 256) throws -> Data {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            throw AccountAvatarError.invalidImage
+        }
+
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let rawWidth = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? targetSize
+        let rawHeight = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? targetSize
+        let minEdge = max(1, min(rawWidth, rawHeight))
+        let maxEdge = max(rawWidth, rawHeight)
+        let scaledMaxEdge = Int(ceil(Double(targetSize) * Double(maxEdge) / Double(minEdge)))
+        let maxPixelSize = min(max(targetSize, scaledMaxEdge), 2048)
+
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+
+        guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw AccountAvatarError.invalidImage
+        }
+
+        let side = min(decoded.width, decoded.height)
+        let cropRect = CGRect(
+            x: (decoded.width - side) / 2,
+            y: (decoded.height - side) / 2,
+            width: side,
+            height: side
+        )
+        let squared = decoded.cropping(to: cropRect) ?? decoded
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: targetSize,
+            height: targetSize,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw AccountAvatarError.encodingFailed
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(squared, in: CGRect(x: 0, y: 0, width: targetSize, height: targetSize))
+
+        guard let outputCGImage = ctx.makeImage() else {
+            throw AccountAvatarError.encodingFailed
+        }
+        let rep = NSBitmapImageRep(cgImage: outputCGImage)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            throw AccountAvatarError.encodingFailed
+        }
+        return png
+    }
 }

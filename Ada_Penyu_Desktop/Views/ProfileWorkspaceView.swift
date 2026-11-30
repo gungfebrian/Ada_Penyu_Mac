@@ -183,6 +183,7 @@ private struct SightingDetailsView: View {
     let turtle: Turtle
     let sighting: TurtleLogSummary
     let detail: TurtleDetailData?
+    @State private var selectedFinding: BodyConditionFinding?
 
     var body: some View {
         VStack(spacing: 24) {
@@ -203,6 +204,9 @@ private struct SightingDetailsView: View {
                 measurements.frame(maxWidth: .infinity)
                 assessment.frame(maxWidth: .infinity)
             }
+        }
+        .sheet(item: $selectedFinding) { finding in
+            BodyFindingDetail(finding: finding)
         }
     }
 
@@ -251,11 +255,41 @@ private struct SightingDetailsView: View {
     }
 
     private var assessment: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        let logs = detail?.logs.filter { $0.sourceSightingID == sighting.id } ?? []
+        let findings = BodyConditionFinding.history(from: logs)
+        return VStack(alignment: .leading, spacing: 14) {
             SectionTitle("Body condition at this sighting")
             if let condition = sighting.condition { ConditionPill(condition: condition) }
-            else { Text("Not recorded").font(.system(size: 18)) }
-            Text("A missing assessment does not indicate recovery.").font(.system(size: 12)).foregroundStyle(AdaColors.secondaryInk)
+            if findings.isEmpty, sighting.condition == nil {
+                Text("No body condition recorded.").font(.system(size: 13))
+                    .foregroundStyle(AdaColors.secondaryInk)
+            }
+            ForEach(findings) { finding in
+                Button { selectedFinding = finding } label: {
+                    HStack(spacing: 8) {
+                        Circle().fill(finding.tint).frame(width: 8, height: 8)
+                        if let tint = finding.attachmentTint {
+                            Circle().fill(tint).frame(width: 8, height: 8)
+                        }
+                        Text(finding.classification)
+                            .font(.system(size: 13, weight: .medium))
+                        Spacer(minLength: 8)
+                        Text(finding.region + " · " + finding.surface.title)
+                            .font(.system(size: 12))
+                            .foregroundStyle(AdaColors.secondaryInk)
+                            .multilineTextAlignment(.trailing)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(AdaColors.secondaryInk)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(AdaColors.canvas, in: RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }.frame(maxWidth: .infinity, minHeight: 165, alignment: .topLeading).adaCard(padding: 22)
     }
 

@@ -41,8 +41,48 @@ struct DashboardView: View {
         self.onOpenMap = onOpenMap
     }
 
-    private var analytics: DashboardAnalytics {
-        DashboardAnalytics.compute(snapshot: snapshot, turtles: turtles, sightings: recentSightings)
+    private struct AnalyticsKey: Equatable {
+        let monthCount: Int
+        let firstMonth: String?
+        let lastMonth: String?
+        let monthSightingsSum: Int
+        let monthNewSum: Int
+        let speciesCount: Int
+        let speciesSum: Int
+        let turtleCount: Int
+        let firstTurtleID: String?
+        let lastTurtleID: String?
+        let turtleSightingsSum: Int
+        let sightingCount: Int
+        let firstSightingID: String?
+        let lastSightingID: String?
+
+        init(snapshot: DashboardSnapshot, turtles: [Turtle], sightings: [Sighting]) {
+            self.monthCount = snapshot.months.count
+            self.firstMonth = snapshot.months.first?.month
+            self.lastMonth = snapshot.months.last?.month
+            self.monthSightingsSum = snapshot.months.reduce(0) { $0 + $1.sightings }
+            self.monthNewSum = snapshot.months.reduce(0) { $0 + $1.newIndividuals }
+            self.speciesCount = snapshot.species.count
+            self.speciesSum = snapshot.species.reduce(0) { $0 + $1.sightings + $1.individuals }
+            self.turtleCount = turtles.count
+            self.firstTurtleID = turtles.first?.id
+            self.lastTurtleID = turtles.last?.id
+            self.turtleSightingsSum = turtles.reduce(0) { $0 + max($1.sightings, 0) }
+            self.sightingCount = sightings.count
+            self.firstSightingID = sightings.first?.id
+            self.lastSightingID = sightings.last?.id
+        }
+    }
+
+    @State private var cachedAnalytics: DashboardAnalytics?
+
+    private var analyticsKey: AnalyticsKey {
+        AnalyticsKey(snapshot: snapshot, turtles: turtles, sightings: recentSightings)
+    }
+
+    private var resolvedAnalytics: DashboardAnalytics {
+        cachedAnalytics ?? DashboardAnalytics.compute(snapshot: snapshot, turtles: turtles, sightings: recentSightings)
     }
 
     private var widgets: [DashboardWidgetItem] {
@@ -50,6 +90,7 @@ struct DashboardView: View {
     }
 
     var body: some View {
+        let analytics = resolvedAnalytics
         GeometryReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
@@ -93,11 +134,14 @@ struct DashboardView: View {
             }
             .scrollIndicators(.hidden)
         }
+        .onChange(of: analyticsKey, initial: true) { _, _ in
+            cachedAnalytics = DashboardAnalytics.compute(snapshot: snapshot, turtles: turtles, sightings: recentSightings)
+        }
         .sheet(isPresented: $store.isWidgetPickerPresented) {
             AppleStyleWidgetGallerySheet(
                 store: store,
                 snapshot: snapshot,
-                analytics: analytics,
+                analytics: resolvedAnalytics,
                 sightings: recentSightings.isEmpty ? DemoFixtures.sightings : recentSightings
             )
         }
@@ -926,6 +970,8 @@ struct SightingsTimelineWindow {
         return controls
     }
 
+    private static let shortMonthSymbols: [String] = Calendar.current.shortMonthSymbols
+
     static func currentMonthKey(now: Date = Date()) -> String {
         let cal = Calendar.current
         return String(format: "%04d-%02d", cal.component(.year, from: now), cal.component(.month, from: now))
@@ -937,13 +983,13 @@ struct SightingsTimelineWindow {
 
     static func shortMonth(_ value: String) -> String {
         guard let month = Int(value.suffix(2)), (1...12).contains(month) else { return value }
-        return Calendar.current.shortMonthSymbols[month - 1]
+        return shortMonthSymbols[month - 1]
     }
 
     static func shortMonthYear(_ value: String) -> String {
         let parts = value.split(separator: "-")
         guard parts.count == 2, let m = Int(parts[1]), (1...12).contains(m) else { return value }
-        return "\(Calendar.current.shortMonthSymbols[m - 1]) \(parts[0])"
+        return "\(shortMonthSymbols[m - 1]) \(parts[0])"
     }
 }
 
@@ -1264,8 +1310,31 @@ private struct FigCraftRecentResightingsWidget: View {
     let onShowSightings: () -> Void
     let onSelect: (Turtle) -> Void
 
+    private struct CacheKey: Equatable {
+        let sightingCount: Int
+        let firstSightingID: String?
+        let lastSightingID: String?
+        let turtleCount: Int
+        let firstTurtleID: String?
+        let lastTurtleID: String?
+    }
+
+    @State private var cachedRows: [RecentResighting]?
+    @State private var cachedTurtleByID: [String: Turtle] = [:]
+
+    private var cacheKey: CacheKey {
+        CacheKey(
+            sightingCount: sightings.count,
+            firstSightingID: sightings.first?.id,
+            lastSightingID: sightings.last?.id,
+            turtleCount: turtles.count,
+            firstTurtleID: turtles.first?.id,
+            lastTurtleID: turtles.last?.id
+        )
+    }
+
     var body: some View {
-        let rows = Array(RecentResighting.rows(from: sightings).prefix(4))
+        let rows = cachedRows ?? Array(RecentResighting.rows(from: sightings).prefix(4))
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 SectionTitle("Recent resightings", subtitle: "From loaded map records")
@@ -1287,13 +1356,14 @@ private struct FigCraftRecentResightingsWidget: View {
                 .foregroundStyle(AdaColors.secondaryInk)
 
                 ForEach(rows) { row in
+                    let matchedTurtle = cachedTurtleByID[row.latest.turtleID]
                     Divider()
                     Button {
-                        onSelect(turtles.first { $0.id == row.latest.turtleID } ?? row.latest.turtleReference)
+                        onSelect(matchedTurtle ?? row.latest.turtleReference)
                     } label: {
                         HStack(spacing: 8) {
                             HStack(spacing: 8) {
-                                TurtlePhoto(paths: turtles.first { $0.id == row.latest.turtleID }?.identityPhotoPaths ?? [], size: 28)
+                                TurtlePhoto(paths: matchedTurtle?.identityPhotoPaths ?? [], size: 28)
                                 Text(row.latest.displayName).lineLimit(1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1324,6 +1394,10 @@ private struct FigCraftRecentResightingsWidget: View {
         }
         .frame(maxWidth: .infinity, minHeight: 268, maxHeight: .infinity, alignment: .topLeading)
         .adaCard(padding: 22)
+        .onChange(of: cacheKey, initial: true) { _, _ in
+            cachedRows = Array(RecentResighting.rows(from: sightings).prefix(4))
+            cachedTurtleByID = Dictionary(turtles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        }
     }
 }
 
@@ -1332,6 +1406,9 @@ private struct FigCraftSpeciesWidget: View {
     @State private var showSpeciesSightings = false
 
     var body: some View {
+        let maximum = max(snapshot.species.map { showSpeciesSightings ? $0.sightings : $0.individuals }.max() ?? 1, 1)
+        let total = snapshot.species.reduce(0) { $0 + (showSpeciesSightings ? $1.sightings : $1.individuals) }
+
         VStack(alignment: .leading, spacing: 18) {
             HStack {
                 SectionTitle("Species observed")
@@ -1357,7 +1434,6 @@ private struct FigCraftSpeciesWidget: View {
                 HStack(alignment: .bottom, spacing: 18) {
                     ForEach(snapshot.species) { item in
                         let value = showSpeciesSightings ? item.sightings : item.individuals
-                        let maximum = max(snapshot.species.map { showSpeciesSightings ? $0.sightings : $0.individuals }.max() ?? 1, 1)
                         VStack(spacing: 8) {
                             Spacer(minLength: 0)
                             Text(value.formatted()).font(.system(size: 11))
@@ -1376,7 +1452,7 @@ private struct FigCraftSpeciesWidget: View {
             HStack {
                 Text(showSpeciesSightings ? "Total species sightings" : "Total individuals").font(.system(size: 12))
                 Spacer()
-                Text(snapshot.species.reduce(0) { $0 + (showSpeciesSightings ? $1.sightings : $1.individuals) }.formatted())
+                Text(total.formatted())
                     .font(.system(size: 16, weight: .semibold))
             }
         }
@@ -2469,16 +2545,24 @@ private struct SightingsLineChart: View {
                         guard interactive, !months.isEmpty else { return }
                         switch phase {
                         case .active(let location):
-                            selectedIndex = nearestIndex(forX: location.x, plotWidth: plotWidth, inset: plotInsetH)
+                            let next = nearestIndex(forX: location.x, plotWidth: plotWidth, inset: plotInsetH)
+                            if selectedIndex != next {
+                                selectedIndex = next
+                            }
                         case .ended:
-                            selectedIndex = nil
+                            if selectedIndex != nil {
+                                selectedIndex = nil
+                            }
                         }
                     }
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
                                 guard interactive, !months.isEmpty else { return }
-                                selectedIndex = nearestIndex(forX: value.location.x, plotWidth: plotWidth, inset: plotInsetH)
+                                let next = nearestIndex(forX: value.location.x, plotWidth: plotWidth, inset: plotInsetH)
+                                if selectedIndex != next {
+                                    selectedIndex = next
+                                }
                             }
                     )
                 }
@@ -2516,39 +2600,61 @@ private struct SightingsLineChart: View {
 struct SightingMapPreview: View {
     let sightings: [Sighting]
 
-    var body: some View {
-        let previewRegion = region
-        GeometryReader { proxy in
-            let clusters = MapSightingLayout.clusters(
-                for: sightings,
-                in: previewRegion,
-                mapSize: proxy.size
-            )
-            Map(initialPosition: .region(previewRegion), interactionModes: []) {
-                ForEach(clusters) { cluster in
-                    if cluster.isMerged {
-                        Annotation("\(cluster.count) sightings", coordinate: cluster.coordinate, anchor: .center) {
-                            ClusterMapPin(count: cluster.count)
-                                .scaleEffect(0.82)
-                        }
-                        .annotationTitles(.hidden)
-                    } else {
-                        Annotation(cluster.primarySighting.displayName, coordinate: cluster.coordinate, anchor: .bottom) {
-                            TurtleMapPin(state: .other, count: cluster.count)
-                                .scaleEffect(0.72, anchor: .bottom)
-                        }
-                        .annotationTitles(.hidden)
-                    }
-                }
-            }
-            .id("\(sightings.count)-\(sightings.first?.id ?? "empty")")
-            .mapStyle(.standard(elevation: .flat, pointsOfInterest: .excludingAll))
-            .accessibilityLabel("Sighting locations map preview")
-        }
+    private struct PreviewKey: Equatable {
+        let sightingCount: Int
+        let firstID: String?
+        let lastID: String?
+        let widthBucket: Int
+        let heightBucket: Int
     }
 
-    private var region: MKCoordinateRegion {
-        MapSightingLayout.region(containing: sightings)
+    @State private var previewSize: CGSize = CGSize(width: 420, height: 175)
+    @State private var mapPosition: MapCameraPosition = .region(MapSightingLayout.defaultRegion)
+    @State private var cachedClusters: [MapSightingLayout.Cluster] = []
+
+    private var previewKey: PreviewKey {
+        PreviewKey(
+            sightingCount: sightings.count,
+            firstID: sightings.first?.id,
+            lastID: sightings.last?.id,
+            widthBucket: Int((previewSize.width / 8).rounded()),
+            heightBucket: Int((previewSize.height / 8).rounded())
+        )
+    }
+
+    var body: some View {
+        Map(position: $mapPosition, interactionModes: []) {
+            ForEach(cachedClusters) { cluster in
+                Annotation(
+                    cluster.isGroup ? "\(cluster.count) sightings" : cluster.primarySighting.displayName,
+                    coordinate: cluster.coordinate,
+                    anchor: .bottom
+                ) {
+                    TurtleMapPin(state: .other, count: cluster.count, showsCount: cluster.isGroup)
+                        .scaleEffect(0.68, anchor: .bottom)
+                }
+                .annotationTitles(.hidden)
+            }
+        }
+        .mapStyle(.standard(elevation: .flat, pointsOfInterest: .excludingAll))
+        .accessibilityLabel("Sighting locations map preview")
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { newSize in
+            guard newSize.width > 10, newSize.height > 10 else { return }
+            if abs(newSize.width - previewSize.width) > 4 || abs(newSize.height - previewSize.height) > 4 {
+                previewSize = newSize
+            }
+        }
+        .onChange(of: previewKey, initial: true) { _, _ in
+            let nextRegion = MapSightingLayout.region(containing: sightings)
+            mapPosition = .region(nextRegion)
+            cachedClusters = MapSightingLayout.clusters(
+                for: sightings,
+                in: nextRegion,
+                mapSize: previewSize
+            )
+        }
     }
 }
 

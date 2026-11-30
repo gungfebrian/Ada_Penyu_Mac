@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct SettingsView: View {
@@ -109,6 +110,19 @@ struct SettingsView: View {
         // Account section
         SettingsSectionGroup(title: "Account", compact: compact) {
             SettingsNavigationRow(
+                icon: "person.crop.circle",
+                title: "Profile Photo",
+                trailingValue: store.accountAvatarImage != nil
+                    ? store.localization.localized("Custom")
+                    : store.localization.localized("Change…"),
+                showsChevron: false,
+                compact: compact,
+                accessibilityID: "settings.row.profilePhoto"
+            ) {
+                store.chooseAccountPhoto()
+            }
+            SettingsRowDivider(inset: dividerInset)
+            SettingsNavigationRow(
                 icon: "lock",
                 title: "Password & Security",
                 trailingValue: store.isDemoBypassActive ? store.localization.localized("Demo") : nil,
@@ -170,6 +184,51 @@ struct SettingsView: View {
             ) {
                 store.requestSettingsDetail(.appPermissions)
             }
+            SettingsRowDivider(inset: dividerInset)
+            HStack(spacing: 12) {
+                Image(systemName: "hexagon.fill")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(store.isH3ShowcaseModeEnabled ? Color(red: 13 / 255, green: 148 / 255, blue: 136 / 255) : AdaColors.navy)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        (store.isH3ShowcaseModeEnabled ? Color(red: 13 / 255, green: 148 / 255, blue: 136 / 255) : AdaColors.navy).opacity(0.10),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("Always-On H3 Hexagons")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(AdaColors.ink)
+                        Text(store.isH3ShowcaseModeEnabled ? "Showcase" : "Normal")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(store.isH3ShowcaseModeEnabled ? Color(red: 15 / 255, green: 118 / 255, blue: 110 / 255) : AdaColors.secondaryInk)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(
+                                (store.isH3ShowcaseModeEnabled ? Color(red: 20 / 255, green: 184 / 255, blue: 166 / 255).opacity(0.16) : AdaColors.surfaceMuted),
+                                in: Capsule()
+                            )
+                    }
+                    if !compact {
+                        Text("Keeps teal-green H3 hexagons visible at every zoom for demo & screenshots. Turn off for normal auto-pins mode.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(AdaColors.secondaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Toggle("", isOn: $store.isH3ShowcaseModeEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .accessibilityLabel("Always-On H3 Hexagons")
+                    .accessibilityIdentifier("settings.toggle.h3ShowcaseMode")
+            }
+            .padding(.horizontal, compact ? 14 : 18)
+            .padding(.vertical, compact ? 10 : 12)
         }
 
         // Contour Review section (Mac-only defaults)
@@ -202,6 +261,17 @@ struct SettingsView: View {
             )
             SettingsRowDivider(inset: dividerInset)
             SettingsNavigationRow(
+                icon: "globe",
+                title: "Official Website",
+                trailingValue: AdaPenyuLinks.officialWebsiteDisplay,
+                showsChevron: false,
+                compact: compact,
+                accessibilityID: "settings.row.officialWebsite"
+            ) {
+                NSWorkspace.shared.open(AdaPenyuLinks.officialWebsiteURL)
+            }
+            SettingsRowDivider(inset: dividerInset)
+            SettingsNavigationRow(
                 icon: "questionmark.circle",
                 title: "Help & Support",
                 isSelected: isRowSelected(.helpSupport),
@@ -209,6 +279,17 @@ struct SettingsView: View {
                 accessibilityID: "settings.row.helpSupport"
             ) {
                 store.requestSettingsDetail(.helpSupport)
+            }
+        }
+
+        // Admin-only Demo Workspace toggle (strictly hidden from Rangers & signed-out users)
+        if store.canManageDemoWorkspace {
+            SettingsSectionGroup(
+                title: "Admin · Demo Workspace",
+                subtitle: compact ? nil : "Preview sample datasets without signing out of your admin account.",
+                compact: compact
+            ) {
+                adminDemoSectionRows(compact: compact, dividerInset: dividerInset)
             }
         }
 
@@ -242,14 +323,32 @@ struct SettingsView: View {
                 // FigCraft deep-navy hero summary card matching Dashboard identity
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(alignment: .center, spacing: 14) {
-                        Circle()
-                            .fill(.white.opacity(0.14))
-                            .frame(width: 50, height: 50)
-                            .overlay {
-                                Text(accountInitial)
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(.white)
+                        Button {
+                            store.chooseAccountPhoto()
+                        } label: {
+                            AccountAvatarView(
+                                image: store.accountAvatarImage,
+                                initial: accountInitial,
+                                size: 54,
+                                background: .white.opacity(0.14),
+                                borderColor: .white.opacity(0.32),
+                                borderWidth: 1.25
+                            )
+                            .overlay(alignment: .bottomTrailing) {
+                                Circle()
+                                    .fill(AdaColors.card)
+                                    .frame(width: 20, height: 20)
+                                    .overlay {
+                                        Image(systemName: "camera.fill")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(AdaColors.navy)
+                                    }
+                                    .overlay(Circle().stroke(AdaColors.navy, lineWidth: 1.5))
                             }
+                        }
+                        .buttonStyle(.plain)
+                        .help("Change profile photo")
+                        .accessibilityLabel("Change profile photo")
 
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 8) {
@@ -277,6 +376,42 @@ struct SettingsView: View {
                             .lineLimit(1)
                         }
                         Spacer(minLength: 8)
+
+                        HStack(spacing: 6) {
+                            Button {
+                                store.chooseAccountPhoto()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "photo")
+                                        .font(.system(size: 11, weight: .medium))
+                                    Text("Change Photo…")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 11)
+                                .frame(height: 30)
+                                .background(.white.opacity(0.14), in: Capsule())
+                                .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("settings.profilePhoto.changeButton")
+
+                            if store.accountAvatarImage != nil {
+                                Button {
+                                    store.removeAccountPhoto()
+                                } label: {
+                                    Text("Remove")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.85))
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 30)
+                                        .background(.white.opacity(0.08), in: Capsule())
+                                        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("settings.profilePhoto.removeButton")
+                            }
+                        }
                     }
 
                     ViewThatFits(in: .horizontal) {
@@ -327,6 +462,10 @@ struct SettingsView: View {
                     quickDeveloperCard
                 }
 
+                if store.canManageDemoWorkspace {
+                    adminDemoWorkspaceCard
+                }
+
                 // Compact Support strip
                 HStack(spacing: 14) {
                     Image(systemName: "lifepreserver")
@@ -345,6 +484,27 @@ struct SettingsView: View {
                     }
 
                     Spacer(minLength: 10)
+
+                    Button {
+                        NSWorkspace.shared.open(AdaPenyuLinks.officialWebsiteURL)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 11, weight: .medium))
+                            Text(AdaPenyuLinks.officialWebsiteDisplay)
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AdaColors.navy)
+                        .padding(.horizontal, 13)
+                        .frame(height: 34)
+                        .background(AdaColors.canvas, in: Capsule())
+                        .overlay(Capsule().stroke(AdaColors.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open https://www.adapenyu.com")
+                    .accessibilityIdentifier("settings.overview.officialWebsite")
 
                     Button {
                         store.requestSettingsDetail(.helpSupport)
@@ -593,48 +753,255 @@ struct SettingsView: View {
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(AdaColors.line, lineWidth: 1))
     }
 
-    private var accountSummaryHeader: some View {
-        HStack(spacing: 14) {
-            Circle()
-                .fill(AdaColors.navy)
-                .frame(width: 44, height: 44)
-                .overlay {
-                    Text(accountInitial)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
+    @ViewBuilder
+    private func adminDemoSectionRows(compact: Bool, dividerInset: CGFloat) -> some View {
+        HStack(spacing: compact ? 11 : 14) {
+            Image(systemName: "globe.americas")
+                .font(.system(size: compact ? 14.5 : 16, weight: .medium))
+                .foregroundStyle(AdaColors.navy)
+                .frame(width: compact ? 22 : 24, height: compact ? 22 : 24)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(store.accountName)
-                    .font(.system(size: 15, weight: .semibold))
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text("Demo Mode")
+                    .font(.system(size: compact ? 13.5 : 14, weight: .medium))
                     .foregroundStyle(AdaColors.ink)
-                HStack(spacing: 6) {
-                    if !store.authEmail.isEmpty {
-                        Text(store.authEmail)
-                            .font(.system(size: 12))
-                            .foregroundStyle(AdaColors.secondaryInk)
-                    }
-                    if !store.accountOrganization.isEmpty {
-                        Text("·")
-                            .font(.system(size: 12))
-                            .foregroundStyle(AdaColors.secondaryInk)
-                        Text(store.accountOrganization)
-                            .font(.system(size: 12))
-                            .foregroundStyle(AdaColors.secondaryInk)
-                    }
-                }
-                .lineLimit(1)
+                Text(store.isDemoBypassActive ? "Sample dataset active" : "Live workspace active")
+                    .font(.system(size: compact ? 11 : 12))
+                    .foregroundStyle(AdaColors.secondaryInk)
             }
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 10)
 
-            Text(accountBadgeText)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(AdaColors.navy)
-                .padding(.horizontal, 12)
-                .frame(height: 26)
-                .background(AdaColors.canvas, in: Capsule())
-                .overlay(Capsule().stroke(AdaColors.line, lineWidth: 1))
+            Toggle("", isOn: Binding(
+                get: { store.isDemoBypassActive },
+                set: { store.setAdminDemoWorkspaceEnabled($0) }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .accessibilityLabel("Demo Mode")
+            .accessibilityIdentifier("settings.admin.demoModeToggle")
+        }
+        .padding(.horizontal, compact ? 14 : 18)
+        .padding(.vertical, compact ? 10.5 : 14)
+        .frame(maxWidth: .infinity, minHeight: compact ? 44 : 52, alignment: .leading)
+
+        if store.isDemoBypassActive {
+            SettingsRowDivider(inset: dividerInset)
+            HStack(spacing: compact ? 11 : 14) {
+                Image(systemName: "person.2.crop.square.stack")
+                    .font(.system(size: compact ? 14.5 : 16, weight: .medium))
+                    .foregroundStyle(AdaColors.navy)
+                    .frame(width: compact ? 22 : 24, height: compact ? 22 : 24)
+
+                Text("Demo Persona")
+                    .font(.system(size: compact ? 13.5 : 14, weight: .medium))
+                    .foregroundStyle(AdaColors.ink)
+
+                Spacer(minLength: 10)
+
+                ActionDropdown(
+                    items: DemoDashboardPersona.allCases.map { persona in
+                        DropdownAction(
+                            title: persona.displayName,
+                            subtitle: persona.roleLabel,
+                            icon: "person.crop.circle",
+                            selected: store.demoPersona == persona,
+                            action: { store.selectDemoPersona(persona) }
+                        )
+                    },
+                    header: "Demo workspaces",
+                    placement: .belowTrailing,
+                    minWidth: 232
+                ) {
+                    HStack(spacing: 5) {
+                        Text(store.demoPersona.displayName)
+                            .font(.system(size: compact ? 11.5 : 12, weight: .semibold))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .opacity(0.7)
+                    }
+                    .foregroundStyle(AdaColors.navy)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(AdaColors.canvas, in: Capsule())
+                    .overlay(Capsule().stroke(AdaColors.line, lineWidth: 1))
+                }
+                .accessibilityIdentifier("settings.admin.demoPersonaPicker")
+            }
+            .padding(.horizontal, compact ? 14 : 18)
+            .padding(.vertical, compact ? 10.5 : 14)
+            .frame(maxWidth: .infinity, minHeight: compact ? 44 : 52, alignment: .leading)
+        }
+    }
+
+    private var adminDemoWorkspaceCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: "globe.americas")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(AdaColors.navy)
+                    .frame(width: 38, height: 38)
+                    .background(AdaColors.canvas, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text("Admin · Demo Workspace")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(AdaColors.ink)
+                        Text(store.isDemoBypassActive ? "Active" : "Off")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(store.isDemoBypassActive ? .white : AdaColors.secondaryInk)
+                            .padding(.horizontal, 8)
+                            .frame(height: 20)
+                            .background(store.isDemoBypassActive ? AdaColors.navy : AdaColors.canvas, in: Capsule())
+                    }
+                    Text("Switch to a sample dataset for presentations or training without signing out.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(AdaColors.secondaryInk)
+                }
+
+                Spacer(minLength: 10)
+
+                Toggle("", isOn: Binding(
+                    get: { store.isDemoBypassActive },
+                    set: { store.setAdminDemoWorkspaceEnabled($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .accessibilityLabel("Demo Workspace")
+                .accessibilityIdentifier("settings.admin.overviewDemoToggle")
+            }
+
+            if store.isDemoBypassActive {
+                Divider().overlay(AdaColors.line)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Demo Persona")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(AdaColors.secondaryInk)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(DemoDashboardPersona.allCases) { persona in
+                                let active = store.demoPersona == persona
+                                Button {
+                                    store.selectDemoPersona(persona)
+                                } label: {
+                                    Text(persona.displayName)
+                                        .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                                        .foregroundStyle(active ? .white : AdaColors.ink)
+                                        .padding(.horizontal, 12)
+                                        .frame(height: 30)
+                                        .background(active ? AdaColors.navy : AdaColors.canvas, in: Capsule())
+                                        .overlay(
+                                            Capsule().stroke(active ? AdaColors.navy : AdaColors.line, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AdaColors.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(AdaColors.line, lineWidth: 1)
+        )
+        .accessibilityIdentifier("settings.admin.demoWorkspaceCard")
+    }
+
+    private var accountSummaryHeader: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                Button {
+                    store.chooseAccountPhoto()
+                } label: {
+                    AccountAvatarView(
+                        image: store.accountAvatarImage,
+                        initial: accountInitial,
+                        size: 48,
+                        background: AdaColors.navy,
+                        borderColor: AdaColors.line,
+                        borderWidth: 1
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Change profile photo")
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.accountName)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AdaColors.ink)
+                    HStack(spacing: 6) {
+                        if !store.authEmail.isEmpty {
+                            Text(store.authEmail)
+                                .font(.system(size: 12))
+                                .foregroundStyle(AdaColors.secondaryInk)
+                        }
+                        if !store.accountOrganization.isEmpty {
+                            Text("·")
+                                .font(.system(size: 12))
+                                .foregroundStyle(AdaColors.secondaryInk)
+                            Text(store.accountOrganization)
+                                .font(.system(size: 12))
+                                .foregroundStyle(AdaColors.secondaryInk)
+                        }
+                    }
+                    .lineLimit(1)
+                }
+
+                Spacer(minLength: 12)
+
+                Text(accountBadgeText)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AdaColors.navy)
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .background(AdaColors.canvas, in: Capsule())
+                    .overlay(Capsule().stroke(AdaColors.line, lineWidth: 1))
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    store.chooseAccountPhoto()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "photo")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("Change Photo…")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(AdaColors.navy)
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .background(AdaColors.canvas, in: Capsule())
+                    .overlay(Capsule().stroke(AdaColors.line, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.profilePhoto.changeButton.compact")
+
+                if store.accountAvatarImage != nil {
+                    Button {
+                        store.removeAccountPhoto()
+                    } label: {
+                        Text("Remove")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AdaColors.secondaryInk)
+                            .padding(.horizontal, 12)
+                            .frame(height: 30)
+                            .background(AdaColors.canvas, in: Capsule())
+                            .overlay(Capsule().stroke(AdaColors.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.profilePhoto.removeButton.compact")
+                }
+            }
         }
         .padding(18)
         .background(AdaColors.card, in: RoundedRectangle(cornerRadius: AdaLayout.cardRadius, style: .continuous))
@@ -642,7 +1009,7 @@ struct SettingsView: View {
             RoundedRectangle(cornerRadius: AdaLayout.cardRadius, style: .continuous)
                 .stroke(AdaColors.line, lineWidth: 1)
         )
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.accountSummary")
     }
 
@@ -655,6 +1022,7 @@ struct SettingsView: View {
     private var accountBadgeText: String {
         if store.isDemoBypassActive { return store.localization.localized("Demo") }
         if store.isLiveOwner { return store.localization.localized("Owner") }
+        if store.isLiveAdmin { return store.localization.localized("Admin") }
         if store.isLiveRanger { return store.localization.localized("Ranger") }
         return store.accountRoleLabel
     }
@@ -780,6 +1148,23 @@ private struct HelpSupportDetailView: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     supportField("Software version", value: AppVersionInfo.displayString())
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Official Website")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(AdaColors.secondaryInk)
+                        Link(destination: AdaPenyuLinks.officialWebsiteURL) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "globe")
+                                    .font(.system(size: 12, weight: .medium))
+                                Text("www.adapenyu.com")
+                                    .font(.system(size: 13, weight: .medium))
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .foregroundStyle(AdaColors.navy)
+                        }
+                        .buttonStyle(.plain)
+                    }
                     if !store.accountOrganization.isEmpty {
                         supportField("Organisation", value: store.accountOrganization)
                     }

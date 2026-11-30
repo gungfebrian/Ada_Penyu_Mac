@@ -165,10 +165,26 @@ enum H3SpatialIndex {
     }
 
     /// Dynamic zoom-to-H3-resolution mapping. Returns `nil` when zoomed in tightly enough
-    /// to switch seamlessly to individual teardrop penyu markers.
-    nonisolated static func resolution(for region: MKCoordinateRegion) -> Int? {
+    /// to switch seamlessly to individual teardrop penyu markers (unless `alwaysShowHexagons`
+    /// is enabled for Demo / Showcase mode, in which case hexagons stay visible at every zoom).
+    nonisolated static func resolution(for region: MKCoordinateRegion, alwaysShowHexagons: Bool = false) -> Int? {
         let cosLat = max(0.2, cos(region.center.latitude * .pi / 180.0))
         let effectiveSpan = max(region.span.latitudeDelta, region.span.longitudeDelta * cosLat * 0.72)
+
+        if alwaysShowHexagons {
+            // Delayed-split thresholds: let hexagons grow big on screen as you zoom in,
+            // only subdividing into the next finer resolution once they are genuinely large.
+            switch effectiveSpan {
+            case 38.0...: return 1     // Global / World view (~607,000 km²)
+            case 16.0..<38.0: return 2 // Continent / Ocean Basin (~86,800 km²)
+            case 7.0..<16.0: return 3  // Multi-country / Region (~12,390 km²)
+            case 2.8..<7.0: return 4   // National / Archipelago (~1,770 km²)
+            case 0.72..<2.8: return 5  // Island / Province (~252 km²)
+            case 0.09..<0.72: return 6 // South Bali & Nusa Penida — grows big before splitting (~36 km²)
+            case 0.025..<0.09: return 7 // Tight Bay & Reef — splits only when zoomed right onto a beach (~5.2 km²)
+            default: return 8          // Ultra-close Street / Reef Showcase (~0.74 km²)
+            }
+        }
 
         switch effectiveSpan {
         case 52.0...: return 1     // Global / World view (~607,000 km²)
@@ -176,7 +192,8 @@ enum H3SpatialIndex {
         case 10.0..<22.0: return 3 // Multi-country / Region (~12,390 km²)
         case 4.5..<10.0: return 4  // National / Archipelago (~1,770 km²)
         case 1.8..<4.5: return 5   // Island / Province (~252 km²)
-        case 0.55..<1.8: return 6  // Coastal / Reef zone (~36 km²)
+        case 0.55..<1.8: return 6  // Island Coast / Reef zone (~36 km²)
+        case 0.33..<0.55: return 7 // Coastal Side / Bay hexes (~5.2 km²)
         default: return nil        // Detailed view -> individual teardrop penyu markers
         }
     }
@@ -191,6 +208,8 @@ enum H3SpatialIndex {
         case 5: "~252 km²"
         case 6: "~36 km²"
         case 7: "~5.2 km²"
+        case 8: "~0.74 km²"
+        case 9: "~0.10 km²"
         default: "Res \(resolution)"
         }
     }
